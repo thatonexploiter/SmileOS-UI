@@ -8,21 +8,22 @@ local Players = game:GetService("Players")
 local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
 local Stats = game:GetService("Stats")
 local CoreGui = game:GetService("CoreGui")
 
 local SmileOS = {}
 SmileOS.__index = SmileOS
-SmileOS.Version = "2.0.0"
+SmileOS.Version = "2.0.1"
 
 --------------------------------------------------------------------------------
 -- CONSTANTS & PALETTES
 --------------------------------------------------------------------------------
 local DEFAULT_TIPS = {
-	'Press <font color="#FF4A4A">[RightShift]</font> (or tap the OS pill on mobile) to toggle the SmileOS Shell.',
+	'Tap the top <font color="#FF4A4A">SmileOS</font> pill (or press <font color="#FF4A4A">[RightShift]</font> on PC) to toggle the Shell.',
 	'Open <font color="#40DCF5">SmileTerm</font> from the Start menu and type <font color="#4CD66A">help</font> to inspect or modify live flags!',
 	'Visit <font color="#FFCC4D">Display Properties</font> to switch themes, adjust backdrop opacity, or scale the UI for mobile.',
-	'Right-click the desktop or any window title bar for quick OS actions.',
+	'Right-click the taskbar or any window title bar for quick OS actions.',
 }
 
 local ThemePresets = {
@@ -626,7 +627,6 @@ function Util.DrawPixelIcon(parent, iconName, sizePx, zIndex)
 	return holder
 end
 
--- Classic 2-layer 90s 3D bevels (raised or sunken)
 function Util.MakeBevel(parent, sunken, zBase)
 	local z = (zBase or parent.ZIndex or 1) + 1
 	local tlOuter = sunken and Chrome.BevelShadow or Chrome.BevelLight
@@ -665,7 +665,6 @@ function Util.MakeBevel(parent, sunken, zBase)
 	return obj
 end
 
--- 1px tactile press physics + bevel flip
 function Util.AttachPress(button, bevel, contentFrame, shell, isDanger)
 	local basePos = contentFrame and contentFrame.Position or nil
 	local pressed = false
@@ -737,13 +736,11 @@ function Util.GetFS()
 	local isfolderFn = type(isfolder) == "function" and isfolder or pick("isfolder")
 	local isfileFn = type(isfile) == "function" and isfile or pick("isfile")
 	local readfileFn = type(readfile) == "function" and readfile or pick("readfile")
-	local writefileFn = type(writefile) == "function" and writefile or pick("writefile")
 	return {
 		listfiles = listfilesFn,
 		isfolder = isfolderFn,
 		isfile = isfileFn,
 		readfile = readfileFn,
-		writefile = writefileFn,
 		HasBrowser = (listfilesFn ~= nil and readfileFn ~= nil),
 		HasRead = (readfileFn ~= nil),
 	}
@@ -768,7 +765,7 @@ function SmileOS:Boot(config)
 	shell.GuiName = guiName
 	shell.ToggleKey = config.ToggleKey ~= nil and config.ToggleKey or Enum.KeyCode.RightShift
 	shell.Tips = (type(config.Tips) == "table" and #config.Tips > 0) and config.Tips or DEFAULT_TIPS
-	shell.KeybindsText = config.KeybindsText or "[RightShift] Toggle Shell"
+	shell.KeybindsText = config.KeybindsText or "[RightShift] / Mobile Pill: Toggle Shell"
 	shell.SFXEnabled = config.SFX ~= false
 	shell.SoundIds = config.Sounds or DEFAULT_SOUNDS
 	shell.BackdropTransparency = config.BackdropTransparency ~= nil and math.clamp(config.BackdropTransparency, 0, 1) or 0.84
@@ -789,8 +786,6 @@ function SmileOS:Boot(config)
 	shell._ThemeBindings = {
 		Accents = {},
 		HeaderActive = {},
-		Banners = {},
-		CrtGlows = {},
 	}
 	shell._FPS = 60
 	shell._FPSHistory = {}
@@ -800,7 +795,6 @@ function SmileOS:Boot(config)
 	shell._MascotHooks = {}
 	shell._ManualScale = nil
 	shell._TipIndex = 1
-	shell._SoundFolder = nil
 	shell._Sounds = {}
 
 	function shell:_Track(conn)
@@ -814,7 +808,7 @@ function SmileOS:Boot(config)
 		return ThemePresets[self._ThemeName] or ThemePresets["Crimson 2.0"]
 	end
 
-	-- Root ScreenGui & Layers
+	-- Root ScreenGui & Scaled Full-Screen ShellRoot
 	local parentGui = Util.SafeParent()
 	local screenGui = Util.Create("ScreenGui", {
 		Name = guiName,
@@ -841,73 +835,51 @@ function SmileOS:Boot(config)
 	})
 	shell._UIScale = uiScale
 
+	local function getViewport()
+		local cam = workspace.CurrentCamera
+		return cam and cam.ViewportSize or Vector2.new(1280, 720)
+	end
+
 	local function computeAutoScale()
 		if shell._ManualScale then
 			return shell._ManualScale
 		end
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local vp = getViewport()
 		local minDim = math.min(vp.X, vp.Y)
-		if minDim <= 420 then
-			return 0.72
-		elseif minDim <= 560 then
-			return 0.84
+		if minDim <= 360 then
+			return 0.76
+		elseif minDim <= 460 then
+			return 0.82
+		elseif minDim <= 600 then
+			return 0.90
 		elseif vp.X >= 2200 then
 			return 1.15
 		end
 		return 1
 	end
 
-	local function updateScale()
-		if shell._Destroyed then
-			return
-		end
-		uiScale.Scale = computeAutoScale()
-	end
-	updateScale()
-	if workspace.CurrentCamera then
-		shell:_Track(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
-	end
-
 	function shell:GetScale()
 		return uiScale.Scale
 	end
 
-	function shell:SetManualScale(val)
-		self._ManualScale = val
-		updateScale()
-	end
-
-	-- Sound Engine
-	local sndFolder = Util.Create("Folder", { Name = "SmileOS_SFX", Parent = screenGui })
-	shell._SoundFolder = sndFolder
-	for name, id in pairs(shell.SoundIds) do
-		pcall(function()
-			local s = Instance.new("Sound")
-			s.Name = name
-			s.SoundId = id
-			s.Volume = (name == "Hover") and 0.14 or 0.28
-			s.Parent = sndFolder
-			shell._Sounds[name] = s
+	function shell:GetSafeTop()
+		local ok, topInset = pcall(function()
+			return GuiService:GetGuiInset()
 		end)
+		local rawY = (ok and topInset) and topInset.Y or 56
+		return math.max(12, math.floor(rawY / self:GetScale()) + 8)
 	end
 
-	function shell:PlaySFX(name)
-		if not self.SFXEnabled or self._Destroyed then
-			return
-		end
-		local s = self._Sounds[name]
-		if s then
-			pcall(function()
-				s.TimePosition = 0
-				s:Play()
-			end)
-		end
+	function shell:GetVirtualSize()
+		local vp = getViewport()
+		local s = self:GetScale()
+		return Vector2.new(vp.X / s, vp.Y / s)
 	end
 
-	-- Layers
+	-- Layers (IMPORTANT: DesktopLayer and WindowsLayer have Active = false so gameplay touch/mouse passes through)
 	local desktopLayer = Util.Create("Frame", {
 		Name = "DesktopLayer",
+		Active = false,
 		BackgroundColor3 = shell:GetTheme().DesktopTint,
 		BackgroundTransparency = shell.BackdropTransparency,
 		BorderSizePixel = 0,
@@ -917,9 +889,9 @@ function SmileOS:Boot(config)
 	})
 	shell.DesktopLayer = desktopLayer
 
-	-- Scanlines overlay (lightweight 1px bars)
 	local scanlinesFrame = Util.Create("Frame", {
 		Name = "Scanlines",
+		Active = false,
 		BackgroundTransparency = 1,
 		ClipsDescendants = true,
 		Size = UDim2.fromScale(1, 1),
@@ -940,19 +912,19 @@ function SmileOS:Boot(config)
 	end
 	shell._Scanlines = scanlinesFrame
 
-	-- Desktop Shortcuts Container
 	local shortcutsHolder = Util.Create("Frame", {
 		Name = "DesktopShortcuts",
+		Active = false,
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(14, 18),
-		Size = UDim2.new(0, 220, 1, -36),
+		Position = UDim2.fromOffset(14, 68),
+		Size = UDim2.new(0, 180, 1, -86),
 		ZIndex = 4,
 		Parent = desktopLayer,
 	})
 	Util.Create("UIGridLayout", {
 		FillDirection = Enum.FillDirection.Vertical,
-		CellSize = UDim2.fromOffset(78, 76),
-		CellPadding = UDim2.fromOffset(8, 10),
+		CellSize = UDim2.fromOffset(74, 72),
+		CellPadding = UDim2.fromOffset(8, 8),
 		SortOrder = Enum.SortOrder.LayoutOrder,
 		Parent = shortcutsHolder,
 	})
@@ -960,6 +932,7 @@ function SmileOS:Boot(config)
 
 	local windowsLayer = Util.Create("Frame", {
 		Name = "WindowsLayer",
+		Active = false,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 1, -34),
 		ZIndex = 10,
@@ -969,6 +942,7 @@ function SmileOS:Boot(config)
 
 	local taskbarLayer = Util.Create("Frame", {
 		Name = "Taskbar",
+		Active = true,
 		BorderSizePixel = 0,
 		BackgroundColor3 = Chrome.Face,
 		Position = UDim2.new(0, 0, 1, -34),
@@ -1005,6 +979,7 @@ function SmileOS:Boot(config)
 
 	local overlayLayer = Util.Create("Frame", {
 		Name = "OverlayLayer",
+		Active = false,
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 		ZIndex = 2000,
@@ -1014,10 +989,11 @@ function SmileOS:Boot(config)
 
 	local toastLayer = Util.Create("Frame", {
 		Name = "ToastLayer",
+		Active = false,
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 1),
-		Position = UDim2.new(1, -14, 1, -46),
-		Size = UDim2.fromOffset(290, 360),
+		Position = UDim2.new(1, -14, 1, -44),
+		Size = UDim2.fromOffset(286, 320),
 		ZIndex = 3000,
 		Parent = rootFrame,
 	})
@@ -1032,6 +1008,7 @@ function SmileOS:Boot(config)
 
 	local bootLayer = Util.Create("Frame", {
 		Name = "BootLayer",
+		Active = false,
 		BackgroundTransparency = 1,
 		Size = UDim2.fromScale(1, 1),
 		Visible = false,
@@ -1040,7 +1017,191 @@ function SmileOS:Boot(config)
 	})
 	shell.BootLayer = bootLayer
 
-	-- Theme Binding Helpers
+	-- Taskbar Elements (referenced by updateScale)
+	local startBtn = Util.Create("TextButton", {
+		Name = "StartButton",
+		Text = "",
+		AutoButtonColor = false,
+		BorderSizePixel = 0,
+		BackgroundColor3 = Chrome.Face,
+		Position = UDim2.fromOffset(5, 4),
+		Size = UDim2.fromOffset(82, 26),
+		ZIndex = 505,
+		Parent = taskbarLayer,
+	})
+	local startBevel = Util.MakeBevel(startBtn, false, 506)
+	local startInner = Util.Create("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 507,
+		Parent = startBtn,
+	})
+	local mascotSlot = Util.Create("Frame", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(6, 5),
+		Size = UDim2.fromOffset(16, 16),
+		ZIndex = 508,
+		Parent = startInner,
+	})
+	Util.Create("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(26, 0),
+		Size = UDim2.new(1, -28, 1, 0),
+		Font = Enum.Font.SourceSansBold,
+		TextSize = 15,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = Chrome.Text,
+		Text = "Start",
+		ZIndex = 508,
+		Parent = startInner,
+	})
+
+	local taskStrip = Util.Create("ScrollingFrame", {
+		Name = "TaskStrip",
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 0,
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.X,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		Position = UDim2.fromOffset(92, 4),
+		Size = UDim2.new(1, -304, 0, 26),
+		ZIndex = 505,
+		Parent = taskbarLayer,
+	})
+	Util.Create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 4),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		Parent = taskStrip,
+	})
+	shell._TaskStrip = taskStrip
+
+	local trayBox = Util.Create("Frame", {
+		Name = "SystemTray",
+		BorderSizePixel = 0,
+		BackgroundColor3 = Chrome.Rail,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -5, 0, 4),
+		Size = UDim2.fromOffset(202, 26),
+		ZIndex = 505,
+		Parent = taskbarLayer,
+	})
+	Util.MakeBevel(trayBox, true, 506)
+
+	local trayStatusLbl = Util.Create("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(6, 0),
+		Size = UDim2.fromOffset(62, 26),
+		Font = Enum.Font.Code,
+		TextSize = 11,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = Chrome.Text,
+		Text = "READY",
+		ZIndex = 507,
+		Parent = trayBox,
+	})
+	local trayTelemetryLbl = Util.Create("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(68, 0),
+		Size = UDim2.fromOffset(88, 26),
+		Font = Enum.Font.Code,
+		TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		TextColor3 = Chrome.MutedText,
+		Text = "60 FPS | 0ms",
+		ZIndex = 507,
+		Parent = trayBox,
+	})
+	local trayClockLbl = Util.Create("TextLabel", {
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.new(1, -6, 0, 0),
+		Size = UDim2.fromOffset(40, 26),
+		Font = Enum.Font.Code,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextColor3 = Chrome.Text,
+		Text = os.date("%H:%M"),
+		ZIndex = 507,
+		Parent = trayBox,
+	})
+
+	local function updateScale()
+		if shell._Destroyed then
+			return
+		end
+		local s = computeAutoScale()
+		uiScale.Scale = s
+		-- CRITICAL FIX: compensate UIScale on ShellRoot so the shell always covers 100% of the screen!
+		rootFrame.Size = UDim2.fromScale(1 / s, 1 / s)
+
+		local safeTop = shell:GetSafeTop()
+		local vSize = shell:GetVirtualSize()
+		shortcutsHolder.Position = UDim2.fromOffset(14, safeTop)
+		shortcutsHolder.Size = UDim2.new(0, 180, 1, -(safeTop + 14))
+
+		local compactTray = vSize.X < 560
+		trayStatusLbl.Visible = not compactTray
+		local trayW = compactTray and 140 or 202
+		trayBox.Size = UDim2.fromOffset(trayW, 26)
+		trayTelemetryLbl.Position = UDim2.fromOffset(compactTray and 6 or 68, 0)
+		taskStrip.Size = UDim2.new(1, -(98 + trayW + 10), 0, 26)
+
+		-- Keep non-maximized windows inside screen bounds after rotation/resize
+		for _, w in ipairs(shell._Windows) do
+			if w.Frame and w.Frame.Parent and not w._Maximized and not w._Closed then
+				local fx = w.Frame.Position.X.Offset
+				local fy = w.Frame.Position.Y.Offset
+				local fw = w.Frame.Size.X.Offset
+				local maxX = math.max(0, vSize.X - 60)
+				local maxY = math.max(safeTop, vSize.Y - 64)
+				w.Frame.Position = UDim2.fromOffset(
+					math.clamp(fx, -fw + 60, maxX),
+					math.clamp(fy, safeTop - 4, maxY)
+				)
+			end
+		end
+	end
+
+	updateScale()
+	if workspace.CurrentCamera then
+		shell:_Track(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
+	end
+
+	function shell:SetManualScale(val)
+		self._ManualScale = val
+		updateScale()
+	end
+
+	-- Sound Engine
+	local sndFolder = Util.Create("Folder", { Name = "SmileOS_SFX", Parent = screenGui })
+	for name, id in pairs(shell.SoundIds) do
+		pcall(function()
+			local s = Instance.new("Sound")
+			s.Name = name
+			s.SoundId = id
+			s.Volume = (name == "Hover") and 0.14 or 0.28
+			s.Parent = sndFolder
+			shell._Sounds[name] = s
+		end)
+	end
+
+	function shell:PlaySFX(name)
+		if not self.SFXEnabled or self._Destroyed then
+			return
+		end
+		local s = self._Sounds[name]
+		if s then
+			pcall(function()
+				s.TimePosition = 0
+				s:Play()
+			end)
+		end
+	end
+
+	-- Theme Bindings
 	function shell:_BindAccent(inst, prop, key)
 		table.insert(self._ThemeBindings.Accents, { inst = inst, prop = prop, key = key or "Accent" })
 		inst[prop] = self:GetTheme()[key or "Accent"]
@@ -1125,7 +1286,6 @@ function SmileOS:Boot(config)
 		end
 	end
 
-	-- Automatic subtle blink loop
 	task.spawn(function()
 		while not shell._Destroyed do
 			task.wait(0.45)
@@ -1148,8 +1308,21 @@ function SmileOS:Boot(config)
 		end
 	end)
 
+	-- Populate Start Mascot & Press Physics
+	if shell.MascotEnabled then
+		shell:CreateMascotBadge(mascotSlot, 16, 508)
+	else
+		Util.DrawPixelIcon(mascotSlot, "core", 16, 508)
+	end
+	Util.AttachPress(startBtn, startBevel, startInner, shell, false)
+
+	function shell:SetStatus(text)
+		self._StatusText = tostring(text or "READY")
+		trayStatusLbl.Text = self._StatusText
+	end
+
 	--------------------------------------------------------------------------------
-	-- CONTEXT MENU & OVERLAY DISMISSER
+	-- CONTEXT MENU & START MENU
 	--------------------------------------------------------------------------------
 	local activePopup = nil
 	local function closePopup()
@@ -1158,7 +1331,6 @@ function SmileOS:Boot(config)
 			activePopup = nil
 		end
 	end
-	shell._ClosePopup = closePopup
 
 	function shell:ShowContextMenu(screenPos, items)
 		closePopup()
@@ -1175,17 +1347,16 @@ function SmileOS:Boot(config)
 		blocker.MouseButton2Click:Connect(closePopup)
 
 		local s = self:GetScale()
+		local vSize = self:GetVirtualSize()
 		local uiX = (screenPos.X - rootFrame.AbsolutePosition.X) / s
 		local uiY = (screenPos.Y - rootFrame.AbsolutePosition.Y) / s
 
-		local menuHeight = (#items * 24) + 8
-		local menuWidth = 176
-		local maxW = rootFrame.AbsoluteSize.X / s
-		local maxH = rootFrame.AbsoluteSize.Y / s
-		if uiX + menuWidth > maxW - 8 then
-			uiX = math.max(8, maxW - menuWidth - 8)
+		local menuHeight = (#items * 24) + 10
+		local menuWidth = 178
+		if uiX + menuWidth > vSize.X - 8 then
+			uiX = math.max(8, vSize.X - menuWidth - 8)
 		end
-		if uiY + menuHeight > maxH - 40 then
+		if uiY + menuHeight > vSize.Y - 40 then
 			uiY = math.max(8, uiY - menuHeight)
 		end
 
@@ -1263,162 +1434,20 @@ function SmileOS:Boot(config)
 		activePopup = blocker
 	end
 
-	-- Desktop right-click & long-press menu
-	local desktopClickCatcher = Util.Create("TextButton", {
-		Name = "DesktopClickCatcher",
-		Text = "",
-		AutoButtonColor = false,
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 3,
-		Parent = desktopLayer,
-	})
-	desktopClickCatcher.MouseButton2Click:Connect(function(x, y)
-		shell:ShowContextMenu(Vector2.new(x, y), {
-			{ Text = "Open SmileTerm", Callback = function() shell:OpenApp("Terminal") end },
-			{ Text = "Task Manager", Callback = function() shell:OpenApp("TaskManager") end },
-			{ Text = "Display Properties", Callback = function() shell:OpenApp("Display") end },
-			{ Text = "SmileFS Browser", Callback = function() shell:OpenApp("Files") end },
-			{ Divider = true },
-			{ Text = "Tip of the Day", Callback = function() shell:OpenApp("Tip") end },
-			{ Text = "Hide Shell", Callback = function() shell:Toggle() end },
-		})
-	end)
-	desktopClickCatcher.MouseButton1Click:Connect(function()
-		shell:CloseStartMenu()
-		closePopup()
-		for _, sc in ipairs(shell._Shortcuts) do
-			sc:SetSelected(false)
+	-- Taskbar Right-Click Quick OS Menu
+	taskbarLayer.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton2 then
+			shell:ShowContextMenu(Vector2.new(inp.Position.X, inp.Position.Y), {
+				{ Text = "Open SmileTerm", Callback = function() shell:OpenApp("Terminal") end },
+				{ Text = "Task Manager", Callback = function() shell:OpenApp("TaskManager") end },
+				{ Text = "Display Properties", Callback = function() shell:OpenApp("Display") end },
+				{ Text = "SmileFS Browser", Callback = function() shell:OpenApp("Files") end },
+				{ Divider = true },
+				{ Text = "Hide Shell", Callback = function() shell:Toggle() end },
+			})
 		end
 	end)
 
-	--------------------------------------------------------------------------------
-	-- TASKBAR + SYSTEM TRAY + START MENU
-	--------------------------------------------------------------------------------
-	local startBtn = Util.Create("TextButton", {
-		Name = "StartButton",
-		Text = "",
-		AutoButtonColor = false,
-		BorderSizePixel = 0,
-		BackgroundColor3 = Chrome.Face,
-		Position = UDim2.fromOffset(5, 4),
-		Size = UDim2.fromOffset(86, 26),
-		ZIndex = 505,
-		Parent = taskbarLayer,
-	})
-	local startBevel = Util.MakeBevel(startBtn, false, 506)
-	local startInner = Util.Create("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 507,
-		Parent = startBtn,
-	})
-	local mascotSlot = Util.Create("Frame", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(7, 5),
-		Size = UDim2.fromOffset(16, 16),
-		ZIndex = 508,
-		Parent = startInner,
-	})
-	if shell.MascotEnabled then
-		shell:CreateMascotBadge(mascotSlot, 16, 508)
-	else
-		Util.DrawPixelIcon(mascotSlot, "core", 16, 508)
-	end
-	Util.Create("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(28, 0),
-		Size = UDim2.new(1, -30, 1, 0),
-		Font = Enum.Font.SourceSansBold,
-		TextSize = 15,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = Chrome.Text,
-		Text = "Start",
-		ZIndex = 508,
-		Parent = startInner,
-	})
-	Util.AttachPress(startBtn, startBevel, startInner, shell, false)
-
-	-- Taskbar Window Buttons Strip
-	local taskStrip = Util.Create("ScrollingFrame", {
-		Name = "TaskStrip",
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ScrollBarThickness = 0,
-		CanvasSize = UDim2.new(0, 0, 0, 0),
-		AutomaticCanvasSize = Enum.AutomaticSize.X,
-		ScrollingDirection = Enum.ScrollingDirection.X,
-		Position = UDim2.fromOffset(98, 4),
-		Size = UDim2.new(1, -328, 0, 26),
-		ZIndex = 505,
-		Parent = taskbarLayer,
-	})
-	Util.Create("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 4),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-		Parent = taskStrip,
-	})
-	shell._TaskStrip = taskStrip
-
-	-- System Tray (Right side of taskbar)
-	local trayBox = Util.Create("Frame", {
-		Name = "SystemTray",
-		BorderSizePixel = 0,
-		BackgroundColor3 = Chrome.Rail,
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -5, 0, 4),
-		Size = UDim2.fromOffset(220, 26),
-		ZIndex = 505,
-		Parent = taskbarLayer,
-	})
-	Util.MakeBevel(trayBox, true, 506)
-
-	local trayStatusLbl = Util.Create("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(7, 0),
-		Size = UDim2.fromOffset(76, 26),
-		Font = Enum.Font.Code,
-		TextSize = 11,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		TextColor3 = Chrome.Text,
-		Text = "READY",
-		ZIndex = 507,
-		Parent = trayBox,
-	})
-	local trayTelemetryLbl = Util.Create("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(84, 0),
-		Size = UDim2.fromOffset(88, 26),
-		Font = Enum.Font.Code,
-		TextSize = 11,
-		TextXAlignment = Enum.TextXAlignment.Center,
-		TextColor3 = Chrome.MutedText,
-		Text = "60 FPS | 0ms",
-		ZIndex = 507,
-		Parent = trayBox,
-	})
-	local trayClockLbl = Util.Create("TextLabel", {
-		BackgroundTransparency = 1,
-		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -6, 0, 0),
-		Size = UDim2.fromOffset(42, 26),
-		Font = Enum.Font.Code,
-		TextSize = 12,
-		TextXAlignment = Enum.TextXAlignment.Right,
-		TextColor3 = Chrome.Text,
-		Text = "12:00",
-		ZIndex = 507,
-		Parent = trayBox,
-	})
-
-	function shell:SetStatus(text)
-		self._StatusText = tostring(text or "READY")
-		trayStatusLbl.Text = self._StatusText
-	end
-
-	-- Start Menu Panel
 	local startBlocker = Util.Create("TextButton", {
 		Name = "StartMenuBlocker",
 		Text = "",
@@ -1430,11 +1459,12 @@ function SmileOS:Boot(config)
 	})
 	local startPanel = Util.Create("Frame", {
 		Name = "StartMenuPanel",
+		Active = true,
 		BorderSizePixel = 0,
 		BackgroundColor3 = Chrome.Face,
 		AnchorPoint = Vector2.new(0, 1),
 		Position = UDim2.new(0, 4, 1, -35),
-		Size = UDim2.fromOffset(232, 300),
+		Size = UDim2.fromOffset(226, 290),
 		ZIndex = 1005,
 		Parent = startMenuLayer,
 	})
@@ -1496,7 +1526,6 @@ function SmileOS:Boot(config)
 		end
 
 		local entries = {}
-		-- Registered User Windows
 		for _, win in ipairs(shell._Windows) do
 			if not win._IsUtility then
 				table.insert(entries, {
@@ -1513,7 +1542,6 @@ function SmileOS:Boot(config)
 			table.insert(entries, { Divider = true })
 		end
 
-		-- Built-In Applets
 		table.insert(entries, { Label = "SmileTerm", Icon = "terminal", Callback = function() shell:OpenApp("Terminal") end })
 		table.insert(entries, { Label = "Task Manager", Icon = "taskmgr", Callback = function() shell:OpenApp("TaskManager") end })
 		table.insert(entries, { Label = "Display Properties", Icon = "display", Callback = function() shell:OpenApp("Display") end })
@@ -1599,8 +1627,9 @@ function SmileOS:Boot(config)
 			end
 		end
 
-		local totalH = math.clamp((visibleRows * 28) + (dividerCount * 4) + 12, 120, 420)
-		startPanel.Size = UDim2.fromOffset(232, totalH)
+		local maxMenuH = math.max(150, shell:GetVirtualSize().Y - 84)
+		local totalH = math.clamp((visibleRows * 28) + (dividerCount * 4) + 12, 120, math.min(410, maxMenuH))
+		startPanel.Size = UDim2.fromOffset(226, totalH)
 	end
 
 	function shell:OpenStartMenu()
@@ -1647,7 +1676,7 @@ function SmileOS:Boot(config)
 			BackgroundColor3 = self:GetTheme().Accent,
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
-			Size = UDim2.fromOffset(78, 76),
+			Size = UDim2.fromOffset(74, 72),
 			LayoutOrder = #self._Shortcuts + 1,
 			ZIndex = 4,
 			Parent = shortcutsHolder,
@@ -1655,15 +1684,15 @@ function SmileOS:Boot(config)
 		local iconBox = Util.Create("Frame", {
 			BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(0.5, 0),
-			Position = UDim2.new(0.5, 0, 0, 6),
+			Position = UDim2.new(0.5, 0, 0, 4),
 			Size = UDim2.fromOffset(32, 32),
 			ZIndex = 5,
 			Parent = btn,
 		})
 		Util.DrawPixelIcon(iconBox, cfg.Icon or "core", 32, 5)
-		local nameLbl = Util.Create("TextLabel", {
+		Util.Create("TextLabel", {
 			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(3, 42),
+			Position = UDim2.fromOffset(3, 39),
 			Size = UDim2.new(1, -6, 0, 30),
 			Font = Enum.Font.SourceSansBold,
 			TextSize = 12,
@@ -1684,11 +1713,11 @@ function SmileOS:Boot(config)
 			selected = state
 			btn.BackgroundTransparency = state and 0.45 or 1
 		end
-		shell:_BindAccent(btn, "BackgroundColor3", "Accent")
+		self:_BindAccent(btn, "BackgroundColor3", "Accent")
 
 		btn.MouseButton1Click:Connect(function()
-			shell:CloseStartMenu()
-			shell:PlaySFX("Click")
+			self:CloseStartMenu()
+			self:PlaySFX("Click")
 			local now = os.clock()
 			local isTouch = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 			if isTouch or (selected and (now - lastClick) <= 0.45) then
@@ -1697,7 +1726,7 @@ function SmileOS:Boot(config)
 					cfg.OnOpen()
 				end
 			else
-				for _, other in ipairs(shell._Shortcuts) do
+				for _, other in ipairs(self._Shortcuts) do
 					other:SetSelected(false)
 				end
 				scObj:SetSelected(true)
@@ -1723,7 +1752,7 @@ function SmileOS:Boot(config)
 			Name = "ToastCard",
 			BorderSizePixel = 0,
 			BackgroundColor3 = Chrome.Face,
-			Size = UDim2.fromOffset(286, 0),
+			Size = UDim2.fromOffset(282, 0),
 			ClipsDescendants = true,
 			ZIndex = 3005,
 			Parent = toastLayer,
@@ -1771,10 +1800,10 @@ function SmileOS:Boot(config)
 			Parent = card,
 		})
 
-		Util.Tween(card, 0.16, { Size = UDim2.fromOffset(286, 74) })
+		Util.Tween(card, 0.16, { Size = UDim2.fromOffset(282, 74) })
 		task.delay(duration or 3.2, function()
 			if card and card.Parent then
-				local tw = Util.Tween(card, 0.16, { Size = UDim2.fromOffset(286, 0) })
+				local tw = Util.Tween(card, 0.16, { Size = UDim2.fromOffset(282, 0) })
 				if tw then
 					tw.Completed:Wait()
 				end
@@ -1792,18 +1821,21 @@ function SmileOS:Boot(config)
 		winCfg = type(winCfg) == "table" and winCfg or {}
 		local isUtility = winCfg.Utility == true
 		local winSize = winCfg.Size or Vector2.new(610, 420)
-		local minSize = winCfg.MinSize or Vector2.new(440, 320)
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local s = self:GetScale()
-		local usableW = (vp.X / s) - 24
-		local usableH = (vp.Y / s) - 54
-		local initW = math.clamp(winSize.X, minSize.X, math.max(minSize.X, usableW))
-		local initH = math.clamp(winSize.Y, minSize.Y, math.max(minSize.Y, usableH))
+		local minSize = winCfg.MinSize or Vector2.new(400, 280)
 
-		local offsetIdx = (#self._Windows % 5) * 22
-		local startX = math.max(12, math.floor((usableW - initW) / 2) + offsetIdx)
-		local startY = math.max(12, math.floor((usableH - initH) / 2) + offsetIdx)
+		local vSize = self:GetVirtualSize()
+		local safeTop = self:GetSafeTop()
+		local usableW = math.max(250, math.floor(vSize.X) - 24)
+		local usableH = math.max(190, math.floor(vSize.Y) - safeTop - 42)
+		local effMinW = math.min(minSize.X, usableW)
+		local effMinH = math.min(minSize.Y, usableH)
+		local initW = math.clamp(winSize.X, effMinW, usableW)
+		local initH = math.clamp(winSize.Y, effMinH, usableH)
+
+		local offsetIdx = (#self._Windows % 5) * 18
+		local leftClearance = (not isUtility and usableW > initW + 110) and 98 or 12
+		local startX = math.clamp(math.floor((usableW - initW) / 2) + offsetIdx, leftClearance, math.max(12, usableW - initW + 12))
+		local startY = math.clamp(safeTop + math.floor((usableH - initH) / 2) + offsetIdx, safeTop, math.max(safeTop, safeTop + usableH - initH))
 
 		local win = {
 			Shell = self,
@@ -1837,15 +1869,18 @@ function SmileOS:Boot(config)
 		})
 		self._WindowOrder += 20
 		win.Frame = frame
-		local winBevel = Util.MakeBevel(frame, false, 1)
+		Util.MakeBevel(frame, false, 1)
 
-		-- Title bar
-		local titleBar = Util.Create("Frame", {
+		-- Title bar is a TextButton with Active = true so mobile touch-drag doesn't rotate the 3D camera
+		local titleBar = Util.Create("TextButton", {
 			Name = "TitleBar",
+			Text = "",
+			AutoButtonColor = false,
+			Active = true,
 			BorderSizePixel = 0,
 			BackgroundColor3 = self:GetTheme().HeaderA,
 			Position = UDim2.fromOffset(3, 3),
-			Size = UDim2.new(1, -6, 0, 24),
+			Size = UDim2.new(1, -6, 0, 26),
 			ZIndex = 2,
 			Parent = frame,
 		})
@@ -1858,7 +1893,7 @@ function SmileOS:Boot(config)
 
 		local iconSlot = Util.Create("Frame", {
 			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(5, 4),
+			Position = UDim2.fromOffset(5, 5),
 			Size = UDim2.fromOffset(16, 16),
 			ZIndex = 3,
 			Parent = titleBar,
@@ -1868,7 +1903,7 @@ function SmileOS:Boot(config)
 		local titleLbl = Util.Create("TextLabel", {
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(26, 0),
-			Size = UDim2.new(1, -96, 1, 0),
+			Size = UDim2.new(1, -100, 1, 0),
 			Font = Enum.Font.SourceSansBold,
 			TextSize = 14,
 			TextTruncate = Enum.TextTruncate.AtEnd,
@@ -1888,7 +1923,7 @@ function SmileOS:Boot(config)
 				BackgroundColor3 = Chrome.Face,
 				AnchorPoint = Vector2.new(1, 0.5),
 				Position = UDim2.new(1, -rightOffset, 0.5, 0),
-				Size = UDim2.fromOffset(18, 18),
+				Size = UDim2.fromOffset(20, 20),
 				ZIndex = 4,
 				Parent = titleBar,
 			})
@@ -1908,27 +1943,27 @@ function SmileOS:Boot(config)
 		end
 
 		local btnClose = makeWinCtrlBtn("X", 3, true)
-		local btnMax = makeWinCtrlBtn("□", 23, false)
-		local btnMin = makeWinCtrlBtn("_", 43, false)
+		local btnMax = makeWinCtrlBtn("□", 25, false)
+		local btnMin = makeWinCtrlBtn("_", 47, false)
 
-		-- Body container
 		local body = Util.Create("Frame", {
 			Name = "Body",
+			Active = true,
 			BackgroundTransparency = 1,
-			Position = UDim2.fromOffset(4, 30),
-			Size = UDim2.new(1, -8, 1, -34),
+			Position = UDim2.fromOffset(4, 32),
+			Size = UDim2.new(1, -8, 1, -36),
 			ZIndex = 2,
 			Parent = frame,
 		})
 		win.Body = body
 
-		-- Optional Left Tab Rail + Content Host
+		local railWidth = initW < 460 and 114 or 146
 		if win._HasRail then
 			local rail = Util.Create("Frame", {
 				Name = "LeftRail",
 				BorderSizePixel = 0,
 				BackgroundColor3 = Chrome.Rail,
-				Size = UDim2.new(0, 148, 1, 0),
+				Size = UDim2.new(0, railWidth, 1, 0),
 				ZIndex = 2,
 				Parent = body,
 			})
@@ -1937,19 +1972,20 @@ function SmileOS:Boot(config)
 			local logoBox = Util.Create("Frame", {
 				BorderSizePixel = 0,
 				BackgroundColor3 = Chrome.CrtBg,
-				Position = UDim2.fromOffset(6, 6),
-				Size = UDim2.new(1, -12, 0, 44),
+				Position = UDim2.fromOffset(5, 5),
+				Size = UDim2.new(1, -10, 0, 42),
 				ZIndex = 3,
 				Parent = rail,
 			})
 			Util.MakeBevel(logoBox, true, 4)
-			self:CreateMascotBadge(logoBox, 16, 5).Position = UDim2.fromOffset(6, 6)
+			self:CreateMascotBadge(logoBox, 16, 5).Position = UDim2.fromOffset(5, 5)
 			Util.Create("TextLabel", {
 				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(26, 4),
-				Size = UDim2.new(1, -30, 0, 18),
+				Position = UDim2.fromOffset(24, 3),
+				Size = UDim2.new(1, -26, 0, 18),
 				Font = Enum.Font.SourceSansBold,
-				TextSize = 14,
+				TextSize = 13,
+				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				TextColor3 = Color3.fromRGB(255, 255, 255),
 				Text = "SmileOS 2.0",
@@ -1958,8 +1994,8 @@ function SmileOS:Boot(config)
 			})
 			local subLbl = Util.Create("TextLabel", {
 				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(6, 24),
-				Size = UDim2.new(1, -12, 0, 16),
+				Position = UDim2.fromOffset(5, 23),
+				Size = UDim2.new(1, -10, 0, 15),
 				Font = Enum.Font.Code,
 				TextSize = 10,
 				TextTruncate = Enum.TextTruncate.AtEnd,
@@ -1975,8 +2011,8 @@ function SmileOS:Boot(config)
 				BorderSizePixel = 0,
 				BackgroundColor3 = Chrome.CrtBg,
 				AnchorPoint = Vector2.new(0, 1),
-				Position = UDim2.new(0, 6, 1, -6),
-				Size = UDim2.new(1, -12, 0, 22),
+				Position = UDim2.new(0, 5, 1, -5),
+				Size = UDim2.new(1, -10, 0, 22),
 				ZIndex = 3,
 				Parent = rail,
 			})
@@ -2003,8 +2039,8 @@ function SmileOS:Boot(config)
 				ScrollBarThickness = 3,
 				CanvasSize = UDim2.new(0, 0, 0, 0),
 				AutomaticCanvasSize = Enum.AutomaticSize.Y,
-				Position = UDim2.fromOffset(6, 56),
-				Size = UDim2.new(1, -12, 1, -90),
+				Position = UDim2.fromOffset(5, 53),
+				Size = UDim2.new(1, -10, 1, -85),
 				ZIndex = 3,
 				Parent = rail,
 			})
@@ -2013,10 +2049,11 @@ function SmileOS:Boot(config)
 
 			local contentHost = Util.Create("Frame", {
 				Name = "ContentHost",
+				Active = true,
 				BorderSizePixel = 0,
 				BackgroundColor3 = Chrome.Panel,
-				Position = UDim2.fromOffset(154, 0),
-				Size = UDim2.new(1, -154, 1, 0),
+				Position = UDim2.fromOffset(railWidth + 5, 0),
+				Size = UDim2.new(1, -(railWidth + 5), 1, 0),
 				ZIndex = 2,
 				Parent = body,
 			})
@@ -2025,6 +2062,7 @@ function SmileOS:Boot(config)
 		else
 			local contentHost = Util.Create("Frame", {
 				Name = "ContentHost",
+				Active = true,
 				BorderSizePixel = 0,
 				BackgroundColor3 = Chrome.Panel,
 				Size = UDim2.fromScale(1, 1),
@@ -2035,18 +2073,18 @@ function SmileOS:Boot(config)
 			win.ContentHost = contentHost
 		end
 
-		-- Resize Grip (bottom-right)
 		local resizeGrip = Util.Create("TextButton", {
 			Name = "ResizeGrip",
 			Text = "::",
 			Font = Enum.Font.Code,
-			TextSize = 11,
+			TextSize = 12,
 			TextColor3 = Chrome.MutedText,
 			AutoButtonColor = false,
+			Active = true,
 			BackgroundTransparency = 1,
 			AnchorPoint = Vector2.new(1, 1),
-			Position = UDim2.new(1, -2, 1, -1),
-			Size = UDim2.fromOffset(14, 14),
+			Position = UDim2.new(1, -1, 1, 0),
+			Size = UDim2.fromOffset(20, 20),
 			ZIndex = 12,
 			Parent = frame,
 		})
@@ -2058,7 +2096,7 @@ function SmileOS:Boot(config)
 			AutoButtonColor = false,
 			BorderSizePixel = 0,
 			BackgroundColor3 = Chrome.Face,
-			Size = UDim2.fromOffset(148, 26),
+			Size = UDim2.fromOffset(132, 26),
 			LayoutOrder = #self._Windows + 1,
 			ZIndex = 506,
 			Parent = taskStrip,
@@ -2082,7 +2120,6 @@ function SmileOS:Boot(config)
 		win._TaskBevel = taskBevel
 		win._TaskLbl = taskLbl
 
-		-- Focus Visuals
 		function win:_ApplyFocusVisuals()
 			local focused = (self.Shell._FocusedWindow == self) and not self._Minimized and not self._Closed
 			local t = self.Shell:GetTheme()
@@ -2151,8 +2188,9 @@ function SmileOS:Boot(config)
 				self._SavedPos = frame.Position
 				self._SavedSize = frame.Size
 				self._Maximized = true
-				frame.Position = UDim2.fromOffset(0, 0)
-				frame.Size = UDim2.fromScale(1, 1)
+				local top = self.Shell:GetSafeTop()
+				frame.Position = UDim2.fromOffset(0, top)
+				frame.Size = UDim2.new(1, 0, 1, -top)
 			end
 		end
 
@@ -2234,7 +2272,6 @@ function SmileOS:Boot(config)
 			end
 		end
 
-		-- Modal Parent Locking Dialog
 		function win:Dialog(dCfg)
 			dCfg = type(dCfg) == "table" and dCfg or {}
 			self:Focus()
@@ -2258,7 +2295,7 @@ function SmileOS:Boot(config)
 				Title = dCfg.Title or "SmileOS Dialog",
 				Icon = dCfg.Icon or "info",
 				Size = dCfg.Size or Vector2.new(340, 168),
-				MinSize = Vector2.new(280, 140),
+				MinSize = Vector2.new(270, 140),
 				HasRail = false,
 				Utility = true,
 				CloseAction = "Destroy",
@@ -2268,7 +2305,6 @@ function SmileOS:Boot(config)
 			blocker.MouseButton1Click:Connect(function()
 				self.Shell:PlaySFX("Error")
 				modal:Focus()
-				-- Classic 3-flash modal alert on parent title bar
 				task.spawn(function()
 					for _ = 1, 3 do
 						titleBar.BackgroundColor3 = Chrome.FaceLight
@@ -2379,7 +2415,7 @@ function SmileOS:Boot(config)
 			})
 		end
 
-		-- Window Interactions (Focus, Drag, Resize, Title Context Menu)
+		-- Window Drag & Resize (PC + Mobile Touch safe)
 		frame.InputBegan:Connect(function(inp)
 			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
 				win:Focus()
@@ -2405,11 +2441,12 @@ function SmileOS:Boot(config)
 				c1 = UserInputService.InputChanged:Connect(function(mv)
 					if mv == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and mv.UserInputType == Enum.UserInputType.MouseMovement) then
 						local sc = self:GetScale()
+						local vs = self:GetVirtualSize()
 						local delta = (Vector2.new(mv.Position.X, mv.Position.Y) - startMouse) / sc
-						local maxW = (windowsLayer.AbsoluteSize.X / sc) - 60
-						local maxH = (windowsLayer.AbsoluteSize.Y / sc) - 30
+						local maxW = math.max(0, vs.X - 60)
+						local maxH = math.max(20, vs.Y - 64)
 						frame.Position = UDim2.fromOffset(
-							math.clamp(math.floor(startPos.X + delta.X), -frame.Size.X.Offset + 80, maxW),
+							math.clamp(math.floor(startPos.X + delta.X), -frame.Size.X.Offset + 60, maxW),
 							math.clamp(math.floor(startPos.Y + delta.Y), 0, maxH)
 						)
 					end
@@ -2433,10 +2470,11 @@ function SmileOS:Boot(config)
 				c1 = UserInputService.InputChanged:Connect(function(mv)
 					if mv == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and mv.UserInputType == Enum.UserInputType.MouseMovement) then
 						local sc = self:GetScale()
+						local vs = self:GetVirtualSize()
 						local delta = (Vector2.new(mv.Position.X, mv.Position.Y) - startMouse) / sc
 						frame.Size = UDim2.fromOffset(
-							math.clamp(math.floor(startSz.X + delta.X), minSize.X, 1100),
-							math.clamp(math.floor(startSz.Y + delta.Y), minSize.Y, 850)
+							math.clamp(math.floor(startSz.X + delta.X), math.min(minSize.X, vs.X - 16), vs.X),
+							math.clamp(math.floor(startSz.Y + delta.Y), math.min(minSize.Y, vs.Y - 46), vs.Y - 40)
 						)
 					end
 				end)
@@ -2507,13 +2545,13 @@ function SmileOS:Boot(config)
 				Parent = self._TabList,
 			})
 			local btnBevel = Util.MakeBevel(tabBtn, false, 5)
-			Util.DrawPixelIcon(tabBtn, tabCfg.Icon or "core", 16, 6).Position = UDim2.fromOffset(7, 6)
+			Util.DrawPixelIcon(tabBtn, tabCfg.Icon or "core", 16, 6).Position = UDim2.fromOffset(6, 6)
 			local btnLbl = Util.Create("TextLabel", {
 				BackgroundTransparency = 1,
-				Position = UDim2.fromOffset(28, 0),
-				Size = UDim2.new(1, -32, 1, 0),
+				Position = UDim2.fromOffset(26, 0),
+				Size = UDim2.new(1, -28, 1, 0),
 				Font = Enum.Font.SourceSans,
-				TextSize = 14,
+				TextSize = 13,
 				TextTruncate = Enum.TextTruncate.AtEnd,
 				TextXAlignment = Enum.TextXAlignment.Left,
 				TextColor3 = Chrome.Text,
@@ -2780,7 +2818,7 @@ function SmileOS:Boot(config)
 				local box = Util.Create("Frame", {
 					BorderSizePixel = 0,
 					BackgroundColor3 = Chrome.Face,
-					Size = UDim2.new(1, 0, 0, 44),
+					Size = UDim2.new(1, 0, 0, 48),
 					LayoutOrder = nextOrder(),
 					ZIndex = 5,
 					Parent = page,
@@ -2815,10 +2853,11 @@ function SmileOS:Boot(config)
 				local track = Util.Create("TextButton", {
 					Text = "",
 					AutoButtonColor = false,
+					Active = true,
 					BorderSizePixel = 0,
 					BackgroundColor3 = Chrome.CrtBg,
 					Position = UDim2.fromOffset(10, 24),
-					Size = UDim2.new(1, -20, 0, 12),
+					Size = UDim2.new(1, -20, 0, 16),
 					ZIndex = 6,
 					Parent = box,
 				})
@@ -2870,6 +2909,7 @@ function SmileOS:Boot(config)
 
 				track.InputBegan:Connect(function(inp)
 					if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+						page.ScrollingEnabled = false
 						local dragInput = inp
 						updateFromX(inp.Position.X)
 						local c1, c2
@@ -2880,6 +2920,7 @@ function SmileOS:Boot(config)
 						end)
 						c2 = UserInputService.InputEnded:Connect(function(e)
 							if e == dragInput then
+								page.ScrollingEnabled = true
 								c1:Disconnect()
 								c2:Disconnect()
 							end
@@ -3199,7 +3240,6 @@ function SmileOS:Boot(config)
 		self._Commands[string.lower(name)] = { desc = desc or "", fn = fn }
 	end
 
-	-- Built-In SmileTerm Commands
 	shell:RegisterCommand("help", "List all terminal commands", function(_, printLine)
 		printLine("=== SmileTerm v2.0 Commands ===")
 		local names = {}
@@ -3315,8 +3355,8 @@ function SmileOS:Boot(config)
 		local win = self:CreateWindow({
 			Title = fCfg.Title or "SmileFS // Open File",
 			Icon = "folder",
-			Size = Vector2.new(430, 320),
-			MinSize = Vector2.new(340, 260),
+			Size = Vector2.new(430, 310),
+			MinSize = Vector2.new(320, 240),
 			HasRail = false,
 			Utility = true,
 			CloseAction = "Destroy",
@@ -3454,12 +3494,12 @@ function SmileOS:Boot(config)
 						AutoButtonColor = false,
 						BorderSizePixel = 0,
 						BackgroundColor3 = Chrome.BevelLight,
-						Size = UDim2.new(1, -6, 0, 22),
+						Size = UDim2.new(1, -6, 0, 24),
 						LayoutOrder = rowOrder,
 						ZIndex = 6,
 						Parent = listBox,
 					})
-					Util.DrawPixelIcon(rBtn, isDir and "folder" or "file", 14, 7).Position = UDim2.fromOffset(6, 4)
+					Util.DrawPixelIcon(rBtn, isDir and "folder" or "file", 14, 7).Position = UDim2.fromOffset(6, 5)
 					local rLbl = Util.Create("TextLabel", {
 						BackgroundTransparency = 1,
 						Position = UDim2.fromOffset(26, 0),
@@ -3577,8 +3617,8 @@ function SmileOS:Boot(config)
 			local win = self:CreateWindow({
 				Title = "SmileTerm  //  C:\\SMILEOS",
 				Icon = "terminal",
-				Size = Vector2.new(470, 320),
-				MinSize = Vector2.new(340, 230),
+				Size = Vector2.new(460, 310),
+				MinSize = Vector2.new(320, 220),
 				HasRail = false,
 				Utility = true,
 				CloseAction = "Destroy",
@@ -3719,8 +3759,8 @@ function SmileOS:Boot(config)
 			local win = self:CreateWindow({
 				Title = "SmileOS Task Manager",
 				Icon = "taskmgr",
-				Size = Vector2.new(410, 330),
-				MinSize = Vector2.new(340, 260),
+				Size = Vector2.new(410, 315),
+				MinSize = Vector2.new(320, 240),
 				HasRail = false,
 				Utility = true,
 				CloseAction = "Destroy",
@@ -3878,8 +3918,8 @@ function SmileOS:Boot(config)
 			local win = self:CreateWindow({
 				Title = "Display Properties",
 				Icon = "display",
-				Size = Vector2.new(460, 355),
-				MinSize = Vector2.new(380, 310),
+				Size = Vector2.new(460, 340),
+				MinSize = Vector2.new(360, 280),
 				HasRail = true,
 				Subtitle = "CONTROL PANEL",
 				Utility = true,
@@ -3957,8 +3997,8 @@ function SmileOS:Boot(config)
 			local win = self:CreateWindow({
 				Title = "Tip of the Day",
 				Icon = "tip",
-				Size = Vector2.new(410, 250),
-				MinSize = Vector2.new(340, 220),
+				Size = Vector2.new(395, 240),
+				MinSize = Vector2.new(320, 210),
 				HasRail = false,
 				Utility = true,
 				CloseAction = "Destroy",
@@ -3982,7 +4022,7 @@ function SmileOS:Boot(config)
 				BorderSizePixel = 0,
 				BackgroundColor3 = Chrome.CrtBg,
 				Position = UDim2.fromOffset(14, 52),
-				Size = UDim2.new(1, -28, 1, -124),
+				Size = UDim2.new(1, -28, 1, -120),
 				ZIndex = 4,
 				Parent = host,
 			})
@@ -4006,7 +4046,7 @@ function SmileOS:Boot(config)
 			Util.Create("TextLabel", {
 				BackgroundTransparency = 1,
 				AnchorPoint = Vector2.new(0, 1),
-				Position = UDim2.new(0, 14, 1, -42),
+				Position = UDim2.new(0, 14, 1, -40),
 				Size = UDim2.new(1, -28, 0, 18),
 				Font = Enum.Font.Code,
 				TextSize = 11,
@@ -4083,8 +4123,8 @@ function SmileOS:Boot(config)
 			local win = self:CreateWindow({
 				Title = "About " .. self.Name,
 				Icon = "info",
-				Size = Vector2.new(350, 210),
-				MinSize = Vector2.new(300, 190),
+				Size = Vector2.new(350, 200),
+				MinSize = Vector2.new(300, 180),
 				HasRail = false,
 				Utility = true,
 				CloseAction = "Destroy",
@@ -4123,7 +4163,7 @@ function SmileOS:Boot(config)
 	end
 
 	--------------------------------------------------------------------------------
-	-- MOBILE FLOATING OS PILL & KEYBIND TOGGLE
+	-- MOBILE FLOATING OS PILL & KEYBIND TOGGLE (ALL `shell`, NEVER `self`)
 	--------------------------------------------------------------------------------
 	function shell:SetVisible(state)
 		self.Visible = state
@@ -4143,20 +4183,41 @@ function SmileOS:Boot(config)
 	if UserInputService.TouchEnabled or config.ShowMobilePill then
 		local pill = Util.Create("TextButton", {
 			Name = "MobileOS_Pill",
-			Text = "SmileOS",
+			Text = "",
+			AutoButtonColor = false,
+			Active = true,
+			BorderSizePixel = 0,
+			BackgroundColor3 = shell:GetTheme().Accent,
+			AnchorPoint = Vector2.new(0.5, 0),
+			Position = UDim2.new(0.5, 0, 0, 10),
+			Size = UDim2.fromOffset(92, 26),
+			ZIndex = 4500,
+			Parent = rootFrame,
+		})
+		shell:_BindAccent(pill, "BackgroundColor3", "Accent")
+		local pillBev = Util.MakeBevel(pill, false, 4501)
+		local pillInner = Util.Create("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromScale(1, 1),
+			ZIndex = 4502,
+			Parent = pill,
+		})
+		if shell.MascotEnabled then
+			shell:CreateMascotBadge(pillInner, 14, 4503).Position = UDim2.fromOffset(6, 6)
+		end
+		Util.Create("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(22, 0),
+			Size = UDim2.new(1, -24, 1, 0),
 			Font = Enum.Font.SourceSansBold,
 			TextSize = 13,
 			TextColor3 = Color3.fromRGB(255, 255, 255),
-			AutoButtonColor = false,
-			BorderSizePixel = 0,
-			BackgroundColor3 = self:GetTheme().Accent,
-			Position = UDim2.new(1, -86, 0, 14),
-			Size = UDim2.fromOffset(74, 26),
-			ZIndex = 3500,
-			Parent = rootFrame,
+			Text = "SmileOS",
+			ZIndex = 4503,
+			Parent = pillInner,
 		})
-		self:_BindAccent(pill, "BackgroundColor3", "Accent")
-		Util.MakeBevel(pill, false, 3501)
+		Util.AttachPress(pill, pillBev, pillInner, shell, false)
+
 		local dragged = false
 		pill.InputBegan:Connect(function(inp)
 			if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
@@ -4167,12 +4228,12 @@ function SmileOS:Boot(config)
 				local c1, c2
 				c1 = UserInputService.InputChanged:Connect(function(mv)
 					if mv == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and mv.UserInputType == Enum.UserInputType.MouseMovement) then
-						local sc = self:GetScale()
+						local sc = shell:GetScale()
 						local d = (Vector2.new(mv.Position.X, mv.Position.Y) - startM) / sc
 						if d.Magnitude > 5 then
 							dragged = true
 						end
-						pill.Position = UDim2.new(1, startP.X + d.X, 0, startP.Y + d.Y)
+						pill.Position = UDim2.new(0.5, startP.X + d.X, 0, math.max(4, startP.Y + d.Y))
 					end
 				end)
 				c2 = UserInputService.InputEnded:Connect(function(e)
@@ -4185,42 +4246,43 @@ function SmileOS:Boot(config)
 		end)
 		pill.MouseButton1Click:Connect(function()
 			if not dragged then
-				self:PlaySFX("Click")
-				self:Toggle()
+				shell:PlaySFX("Click")
+				shell:Toggle()
 			end
 		end)
 	end
 
-	self:_Track(UserInputService.InputBegan:Connect(function(inp, gp)
-		if self._Destroyed or gp or UserInputService:GetFocusedTextBox() then
+	shell:_Track(UserInputService.InputBegan:Connect(function(inp, gp)
+		if shell._Destroyed or gp or UserInputService:GetFocusedTextBox() then
 			return
 		end
-		if self.ToggleKey and inp.KeyCode == self.ToggleKey then
-			self:Toggle()
+		if shell.ToggleKey and inp.KeyCode == shell.ToggleKey then
+			shell:Toggle()
 		end
 	end))
 
 	--------------------------------------------------------------------------------
 	-- TELEMETRY LOOP (FPS | MS | CLOCK)
 	--------------------------------------------------------------------------------
+	trayTelemetryLbl.Text = string.format("%d FPS | %dms", shell._FPS, Util.FormatPing())
 	local frameCount = 0
 	local lastTick = os.clock()
-	self:_Track(RunService.RenderStepped:Connect(function()
-		if self._Destroyed then
+	shell:_Track(RunService.RenderStepped:Connect(function()
+		if shell._Destroyed then
 			return
 		end
 		frameCount += 1
 		local now = os.clock()
 		local elapsed = now - lastTick
 		if elapsed >= 0.5 then
-			self._FPS = math.floor((frameCount / elapsed) + 0.5)
+			shell._FPS = math.floor((frameCount / elapsed) + 0.5)
 			frameCount = 0
 			lastTick = now
-			table.insert(self._FPSHistory, self._FPS)
-			if #self._FPSHistory > 28 then
-				table.remove(self._FPSHistory, 1)
+			table.insert(shell._FPSHistory, shell._FPS)
+			if #shell._FPSHistory > 28 then
+				table.remove(shell._FPSHistory, 1)
 			end
-			trayTelemetryLbl.Text = string.format("%d FPS | %dms", self._FPS, Util.FormatPing())
+			trayTelemetryLbl.Text = string.format("%d FPS | %dms", shell._FPS, Util.FormatPing())
 			trayClockLbl.Text = os.date("%H:%M")
 		end
 	end))
@@ -4235,16 +4297,16 @@ function SmileOS:Boot(config)
 		builtInSet = { Terminal = true, TaskManager = true, Display = true, Files = true }
 	end
 	if builtInSet.Terminal then
-		self:AddShortcut({ Name = "SmileTerm", Icon = "terminal", OnOpen = function() self:OpenApp("Terminal") end })
+		shell:AddShortcut({ Name = "SmileTerm", Icon = "terminal", OnOpen = function() shell:OpenApp("Terminal") end })
 	end
 	if builtInSet.TaskManager then
-		self:AddShortcut({ Name = "Task Mgr", Icon = "taskmgr", OnOpen = function() self:OpenApp("TaskManager") end })
+		shell:AddShortcut({ Name = "Task Mgr", Icon = "taskmgr", OnOpen = function() shell:OpenApp("TaskManager") end })
 	end
 	if builtInSet.Display then
-		self:AddShortcut({ Name = "Display", Icon = "display", OnOpen = function() self:OpenApp("Display") end })
+		shell:AddShortcut({ Name = "Display", Icon = "display", OnOpen = function() shell:OpenApp("Display") end })
 	end
 	if builtInSet.Files then
-		self:AddShortcut({ Name = "SmileFS", Icon = "folder", OnOpen = function() self:OpenApp("Files") end })
+		shell:AddShortcut({ Name = "SmileFS", Icon = "folder", OnOpen = function() shell:OpenApp("Files") end })
 	end
 
 	--------------------------------------------------------------------------------
@@ -4284,12 +4346,12 @@ function SmileOS:Boot(config)
 			BackgroundColor3 = Chrome.CrtBg,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(390, 190),
+			Size = UDim2.fromOffset(math.min(390, shell:GetVirtualSize().X - 24), 190),
 			ZIndex = 4005,
 			Parent = bootLayer,
 		})
 		Util.MakeBevel(box, false, 4006)
-		self:CreateMascotBadge(box, 32, 4007).Position = UDim2.fromOffset(16, 14)
+		shell:CreateMascotBadge(box, 32, 4007).Position = UDim2.fromOffset(16, 14)
 		Util.Create("TextLabel", {
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(58, 16),
@@ -4298,7 +4360,7 @@ function SmileOS:Boot(config)
 			TextSize = 20,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextColor3 = Color3.fromRGB(255, 255, 255),
-			Text = self.Name .. " BIOS",
+			Text = shell.Name .. " BIOS",
 			ZIndex = 4007,
 			Parent = box,
 		})
@@ -4311,7 +4373,7 @@ function SmileOS:Boot(config)
 			TextWrapped = true,
 			TextXAlignment = Enum.TextXAlignment.Left,
 			TextYAlignment = Enum.TextYAlignment.Top,
-			TextColor3 = self:GetTheme().CrtGlow,
+			TextColor3 = shell:GetTheme().CrtGlow,
 			Text = "",
 			ZIndex = 4007,
 			Parent = box,
@@ -4325,7 +4387,7 @@ function SmileOS:Boot(config)
 			TextSize = 11,
 			TextXAlignment = Enum.TextXAlignment.Right,
 			TextColor3 = Chrome.CrtDim,
-			Text = "[Click or press any key to skip]",
+			Text = "[Tap or press any key to skip]",
 			ZIndex = 4007,
 			Parent = box,
 		})
@@ -4336,8 +4398,8 @@ function SmileOS:Boot(config)
 			end
 			skipped = true
 			bootLayer.Visible = false
-			if self.ShowTipsOnStartup then
-				self:OpenApp("Tip")
+			if shell.ShowTipsOnStartup then
+				shell:OpenApp("Tip")
 			end
 		end
 
@@ -4355,11 +4417,11 @@ function SmileOS:Boot(config)
 				"SmileBIOS v2.0 // POST CHECK OK",
 				"Mounting SmileFS & Flag Store...",
 				"Starting Multi-Window Manager...",
-				"Booting " .. self.Name .. " Shell... READY.",
+				"Booting " .. shell.Name .. " Shell... READY.",
 			}
 			local acc = ""
 			for _, line in ipairs(steps) do
-				if skipped or self._Destroyed then
+				if skipped or shell._Destroyed then
 					return
 				end
 				acc = acc .. line .. "\n"
@@ -4371,10 +4433,10 @@ function SmileOS:Boot(config)
 			end
 			finishBoot()
 		end)
-	elseif self.ShowTipsOnStartup then
+	elseif shell.ShowTipsOnStartup then
 		task.defer(function()
-			if not self._Destroyed then
-				self:OpenApp("Tip")
+			if not shell._Destroyed then
+				shell:OpenApp("Tip")
 			end
 		end)
 	end
