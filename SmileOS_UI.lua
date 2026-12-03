@@ -2502,4 +2502,185 @@ function SmileOS:CreateWindow(config)
 	return win
 end
 
+--------------------------------------------------------------------------------
+-- LEGACY v2.0.x COMPATIBILITY LAYER (SmileOS:Boot / osShell)
+--------------------------------------------------------------------------------
+function SmileOS:Boot(bootConfig)
+	bootConfig = type(bootConfig) == "table" and bootConfig or {}
+
+	local RunService = game:GetService("RunService")
+	local UserInputService = game:GetService("UserInputService")
+	local isTouch = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
+
+	local shell = {
+		_Destroyed = false,
+		_FPS = 60,
+		_PrimaryWindow = nil,
+		_WindowCount = 0,
+		_BootConfig = bootConfig,
+		_PendingShortcuts = {},
+		_PendingNotifs = {},
+		_ShortcutTab = nil,
+		_BootStatus = nil,
+	}
+
+	-- Live FPS counter for old scripts reading osShell._FPS
+	local frames, elapsed = 0, 0
+	local fpsConn = RunService.RenderStepped:Connect(function(dt)
+		if shell._Destroyed then return end
+		frames += 1
+		elapsed += dt
+		if elapsed >= 0.25 then
+			shell._FPS = math.floor((frames / elapsed) + 0.5)
+			frames, elapsed = 0, 0
+		end
+	end)
+
+	local function flushShortcuts(win)
+		if #shell._PendingShortcuts == 0 then return end
+		if not shell._ShortcutTab then
+			shell._ShortcutTab = win:CreateTab({ Name = "Shortcuts", Icon = "bolt" })
+			shell._ShortcutTab:AddSection("Legacy Shortcuts")
+		end
+		for _, sc in ipairs(shell._PendingShortcuts) do
+			shell._ShortcutTab:AddButton({
+				Name = sc.Name or "Action",
+				Callback = function()
+					if type(sc.OnOpen) == "function" then
+						sc.OnOpen()
+					end
+				end,
+			})
+		end
+		table.clear(shell._PendingShortcuts)
+	end
+
+	function shell:CreateWindow(winConfig)
+		winConfig = type(winConfig) == "table" and winConfig or {}
+		self._WindowCount += 1
+		local isPrimary = (self._WindowCount == 1)
+
+		local baseGuiName = winConfig.GuiName or bootConfig.GuiName or "SMILEOS_LEGACY_UI"
+		local merged = {}
+		for k, v in pairs(winConfig) do
+			merged[k] = v
+		end
+
+		merged.Title = winConfig.Title or bootConfig.Name or "SmileOS 2.0"
+		merged.GuiName = isPrimary and baseGuiName or (baseGuiName .. "_SUB_" .. tostring(self._WindowCount))
+		if merged.ToggleKey == nil then
+			merged.ToggleKey = bootConfig.ToggleKey or Enum.KeyCode.RightShift
+		end
+		if merged.Theme == nil then
+			merged.Theme = bootConfig.Theme
+		end
+		if merged.Mascot == nil then
+			merged.Mascot = (bootConfig.Mascot ~= false)
+		end
+		if merged.SFX == nil then
+			merged.SFX = bootConfig.SFX
+		end
+		if merged.ShowMobilePill == nil then
+			merged.ShowMobilePill = isPrimary and isTouch or false
+		end
+
+		local userWinUnload = winConfig.OnUnload
+		local userBootUnload = bootConfig.OnUnload
+		if isPrimary then
+			merged.OnUnload = function()
+				self._Destroyed = true
+				pcall(function() fpsConn:Disconnect() end)
+				if type(userWinUnload) == "function" then pcall(userWinUnload) end
+				if type(userBootUnload) == "function" then pcall(userBootUnload) end
+			end
+		end
+
+		local win = SmileOS:CreateWindow(merged)
+
+		-- Alias missing v2.0 window methods
+		if type(win.Focus) ~= "function" then
+			function win:Focus()
+				if type(self.SetVisible) == "function" then self:SetVisible(true) end
+				if type(self.Restore) == "function" then self:Restore() end
+			end
+		end
+
+		-- Fallback for old dropdowns passing numeric Default = 1
+		local origCreateTab = win.CreateTab
+		function win:CreateTab(...)
+			local tab = origCreateTab(self, ...)
+			local origAddDropdown = tab.AddDropdown
+			function tab:AddDropdown(cfg)
+				local drop = origAddDropdown(self, cfg)
+				if type(cfg) == "table" and type(cfg.Default) == "number" and type(cfg.Items) == "table" then
+					local targetItem = cfg.Items[cfg.Default]
+					if targetItem ~= nil and type(drop.Get) == "function" and drop:Get() == nil and type(drop.Set) == "function" then
+						drop:Set(targetItem, true)
+					end
+				end
+				return drop
+			end
+			if tab.AddSelector then
+				tab.AddSelector = tab.AddDropdown
+			end
+			return tab
+		end
+
+		if isPrimary and not self._PrimaryWindow then
+			self._PrimaryWindow = win
+			if self._BootStatus and type(win.SetStatus) == "function" then
+				win:SetStatus(self._BootStatus)
+			end
+			for _, n in ipairs(self._PendingNotifs) do
+				win:Notify(n[1], n[2], n[3])
+			end
+			table.clear(self._PendingNotifs)
+			flushShortcuts(win)
+		end
+
+		return win
+	end
+
+	function shell:AddShortcut(sc)
+		if type(sc) ~= "table" then return end
+		table.insert(self._PendingShortcuts, sc)
+		if self._PrimaryWindow then
+			flushShortcuts(self._PrimaryWindow)
+		end
+	end
+
+	function shell:Notify(title, msg, duration)
+		if self._PrimaryWindow and type(self._PrimaryWindow.Notify) == "function" then
+			self._PrimaryWindow:Notify(title, msg, duration)
+		else
+			table.insert(self._PendingNotifs, { title, msg, duration })
+		end
+	end
+
+	function shell:SetStatus(text)
+		self._BootStatus = text
+		if self._PrimaryWindow and type(self._PrimaryWindow.SetStatus) == "function" then
+			self._PrimaryWindow:SetStatus(text)
+		end
+	end
+
+	function shell:SetMascotMood(mood, duration)
+		if self._PrimaryWindow and type(self._PrimaryWindow.SetMascotMood) == "function" then
+			self._PrimaryWindow:SetMascotMood(mood, duration)
+		end
+	end
+
+	function shell:Destroy()
+		self._Destroyed = true
+		pcall(function() fpsConn:Disconnect() end)
+		if self._PrimaryWindow and type(self._PrimaryWindow.Destroy) == "function" then
+			self._PrimaryWindow:Destroy()
+		elseif type(bootConfig.OnUnload) == "function" then
+			pcall(bootConfig.OnUnload)
+		end
+	end
+
+	return shell
+end
+
 return SmileOS
