@@ -20,6 +20,7 @@ SmileOS.Version = "2.1.0"
 -- THEME PRESETS & DARK CLASSIC CHROME
 --------------------------------------------------------------------------------
 local ThemeOrder = { "Crimson 2.0", "VGUI Olive", "Cobalt 95", "Amber BIOS", "Phosphor" }
+local AnimOrder = { "Shade", "Wireframe", "CRT" }
 
 local ThemePresets = {
 	["Crimson 2.0"] = {
@@ -438,14 +439,30 @@ function Util.Create(className, props, children)
 	return inst
 end
 
-function Util.Tween(inst, duration, props)
+function Util.Tween(inst, duration, props, style, dir)
 	if not inst or not inst.Parent then
 		return nil
 	end
-	local info = TweenInfo.new(duration or 0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local info = TweenInfo.new(
+		duration or 0.14,
+		style or Enum.EasingStyle.Quad,
+		dir or Enum.EasingDirection.Out
+	)
 	local tw = TweenService:Create(inst, info, props)
 	tw:Play()
 	return tw
+end
+
+function Util.OnTweenDone(tw, fn)
+	if not tw then
+		fn()
+		return
+	end
+	local conn
+	conn = tw.Completed:Connect(function()
+		conn:Disconnect()
+		fn()
+	end)
 end
 
 function Util.DrawPixelIcon(parent, iconName, sizePx, zIndex)
@@ -596,7 +613,7 @@ function SmileOS:CreateWindow(config)
 	win.MascotEnabled = config.Mascot ~= false
 	win.OnUnload = config.OnUnload
 	win.Flags = {}
-	win.Visible = true
+	win.Visible = false
 
 	win._Destroyed = false
 	win._Minimized = false
@@ -605,6 +622,7 @@ function SmileOS:CreateWindow(config)
 	win._Tabs = {}
 	win._ActiveTab = nil
 	win._ThemeName = ThemePresets[config.Theme] and config.Theme or "Crimson 2.0"
+	win._AnimStyle = table.find(AnimOrder, config.AnimStyle) and config.AnimStyle or "Shade"
 	win._ThemeBindings = { Accents = {}, Gradients = {} }
 	win._FPS = 60
 	win._MascotMood = "idle"
@@ -614,6 +632,7 @@ function SmileOS:CreateWindow(config)
 	win._Sounds = {}
 	win._ActivePopup = nil
 	win._ModalBlocker = nil
+	win._IntroSkipped = false
 
 	function win:_Track(conn)
 		if conn then
@@ -792,6 +811,10 @@ function SmileOS:CreateWindow(config)
 		end
 	end
 
+	function win:SetMascotMood(mood, duration)
+		self:_SetMascotMood(mood, duration)
+	end
+
 	task.spawn(function()
 		while not win._Destroyed do
 			task.wait(0.45)
@@ -815,7 +838,7 @@ function SmileOS:CreateWindow(config)
 	end)
 
 	--------------------------------------------------------------------------------
-	-- POPUP / CONTEXT MENU
+	-- POPUP / CONTEXT MENU (UNROLL ANIMATION)
 	--------------------------------------------------------------------------------
 	local function closePopup()
 		if win._ActivePopup then
@@ -845,19 +868,26 @@ function SmileOS:CreateWindow(config)
 
 		local menuHeight = (#items * 24) + 10
 		local menuWidth = 166
+		local openedUpward = false
 		if uiX + menuWidth > vSize.X - 8 then
 			uiX = math.max(8, vSize.X - menuWidth - 8)
 		end
 		if uiY + menuHeight > vSize.Y - 12 then
 			uiY = math.max(8, uiY - menuHeight)
+			openedUpward = true
 		end
+
+		local anchorY = openedUpward and 1 or 0
+		local posY = openedUpward and (uiY + menuHeight) or uiY
 
 		local menu = Util.Create("Frame", {
 			Name = "PopupMenu",
 			BorderSizePixel = 0,
 			BackgroundColor3 = Chrome.Face,
-			Position = UDim2.fromOffset(uiX, uiY),
-			Size = UDim2.fromOffset(menuWidth, menuHeight),
+			AnchorPoint = Vector2.new(0, anchorY),
+			Position = UDim2.fromOffset(uiX, posY),
+			Size = UDim2.fromOffset(menuWidth, 0),
+			ClipsDescendants = true,
 			ZIndex = 202,
 			Parent = blocker,
 		})
@@ -866,7 +896,7 @@ function SmileOS:CreateWindow(config)
 		local list = Util.Create("Frame", {
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(4, 4),
-			Size = UDim2.new(1, -8, 1, -8),
+			Size = UDim2.new(1, -8, 0, menuHeight - 8),
 			ZIndex = 203,
 			Parent = menu,
 		})
@@ -923,6 +953,7 @@ function SmileOS:CreateWindow(config)
 			end
 		end
 
+		Util.Tween(menu, 0.11, { Size = UDim2.fromOffset(menuWidth, menuHeight) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 		self._ActivePopup = blocker
 	end
 
@@ -950,6 +981,8 @@ function SmileOS:CreateWindow(config)
 		BackgroundColor3 = Chrome.Face,
 		Position = win._SavedPos,
 		Size = win._SavedSize,
+		ClipsDescendants = true,
+		Visible = false,
 		Active = true,
 		ZIndex = 10,
 		Parent = rootFrame,
@@ -1032,15 +1065,36 @@ function SmileOS:CreateWindow(config)
 	local btnMax = makeCtrlBtn("□", 25, false)
 	local btnMin = makeCtrlBtn("_", 47, false)
 
+	-- Clipped Content Viewport (keeps body & status bar from squishing during Shade/CRT)
+	local innerClip = Util.Create("Frame", {
+		Name = "InnerClip",
+		Active = false,
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(0, 30),
+		Size = UDim2.new(1, 0, 1, -30),
+		ClipsDescendants = true,
+		ZIndex = 12,
+		Parent = frame,
+	})
+
+	local innerStatic = Util.Create("Frame", {
+		Name = "InnerStatic",
+		Active = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 12,
+		Parent = innerClip,
+	})
+
 	-- Main Body (Left Rail + Content Well)
 	local body = Util.Create("Frame", {
 		Name = "Body",
 		Active = true,
 		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(4, 32),
-		Size = UDim2.new(1, -8, 1, -60),
+		Position = UDim2.fromOffset(4, 2),
+		Size = UDim2.new(1, -8, 1, -30),
 		ZIndex = 12,
-		Parent = frame,
+		Parent = innerStatic,
 	})
 
 	local railWidth = initW < 450 and 116 or 146
@@ -1138,6 +1192,18 @@ function SmileOS:CreateWindow(config)
 	})
 	Util.Create("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = tabScroll })
 
+	local tabMarker = Util.Create("Frame", {
+		Name = "TabMarker",
+		BorderSizePixel = 0,
+		BackgroundColor3 = win:GetTheme().Accent,
+		Position = UDim2.fromOffset(5, 55),
+		Size = UDim2.fromOffset(3, 24),
+		Visible = false,
+		ZIndex = 18,
+		Parent = rail,
+	})
+	win:_BindAccent(tabMarker, "BackgroundColor3", "Accent")
+
 	local contentHost = Util.Create("Frame", {
 		Name = "ContentHost",
 		Active = true,
@@ -1159,14 +1225,14 @@ function SmileOS:CreateWindow(config)
 		Position = UDim2.new(0, 4, 1, -4),
 		Size = UDim2.new(1, -28, 0, 20),
 		ZIndex = 12,
-		Parent = frame,
+		Parent = innerStatic,
 	})
 	Util.MakeBevel(statusBar, true, 13)
 
 	local statusLbl = Util.Create("TextLabel", {
 		BackgroundTransparency = 1,
 		Position = UDim2.fromOffset(6, 0),
-		Size = UDim2.new(0.42, -6, 1, 0),
+		Size = UDim2.new(1, -246, 1, 0),
 		Font = Enum.Font.Code,
 		TextSize = 11,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -1180,8 +1246,8 @@ function SmileOS:CreateWindow(config)
 	local telemetryLbl = Util.Create("TextLabel", {
 		BackgroundTransparency = 1,
 		AnchorPoint = Vector2.new(1, 0),
-		Position = UDim2.new(1, -104, 0, 0),
-		Size = UDim2.fromOffset(100, 20),
+		Position = UDim2.new(1, -140, 0, 0),
+		Size = UDim2.fromOffset(96, 20),
 		Font = Enum.Font.Code,
 		TextSize = 11,
 		TextXAlignment = Enum.TextXAlignment.Right,
@@ -1211,7 +1277,8 @@ function SmileOS:CreateWindow(config)
 	end
 
 	local scaleBtn = makeStatusBtn("1.0x", 3, 38)
-	local themeBtn = makeStatusBtn("Theme", 44, 48)
+	local themeBtn = makeStatusBtn("Theme", 44, 46)
+	local animBtn = makeStatusBtn("Anim", 93, 42)
 
 	local resizeGrip = Util.Create("TextButton", {
 		Name = "ResizeGrip",
@@ -1226,11 +1293,254 @@ function SmileOS:CreateWindow(config)
 		Position = UDim2.new(1, -2, 1, -2),
 		Size = UDim2.fromOffset(20, 20),
 		ZIndex = 16,
-		Parent = frame,
+		Parent = innerStatic,
 	})
 
 	--------------------------------------------------------------------------------
-	-- THEME & SCALE ACTIONS
+	-- MOBILE / TOGGLE PILL
+	--------------------------------------------------------------------------------
+	local pillBtn = Util.Create("TextButton", {
+		Name = "SmileOS_Pill",
+		Text = "",
+		AutoButtonColor = false,
+		Active = true,
+		BorderSizePixel = 0,
+		BackgroundColor3 = Chrome.Face,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 10),
+		Size = UDim2.fromOffset(92, 26),
+		Visible = false,
+		ZIndex = 450,
+		Parent = rootFrame,
+	})
+	local pillBev = Util.MakeBevel(pillBtn, false, 451)
+	local pillInner = Util.Create("Frame", {
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 452,
+		Parent = pillBtn,
+	})
+	if win.MascotEnabled then
+		win:_CreateMascotBadge(pillInner, 14, 453).Position = UDim2.fromOffset(6, 6)
+	end
+	Util.Create("TextLabel", {
+		BackgroundTransparency = 1,
+		Position = UDim2.fromOffset(23, 0),
+		Size = UDim2.new(1, -26, 1, 0),
+		Font = Enum.Font.SourceSansBold,
+		TextSize = 13,
+		TextColor3 = Chrome.Text,
+		Text = "SmileOS",
+		ZIndex = 453,
+		Parent = pillInner,
+	})
+	Util.AttachPress(pillBtn, pillBev, pillInner, win, false)
+
+	local function syncPillVisibility()
+		local alwaysPill = UserInputService.TouchEnabled or config.ShowMobilePill == true
+		pillBtn.Visible = alwaysPill or not win.Visible
+	end
+
+	--------------------------------------------------------------------------------
+	-- CLASSIC WINDOW ANIMATOR (Shade | Wireframe | CRT)
+	--------------------------------------------------------------------------------
+	local animToken = 0
+	local activeTweens = {}
+	local isAnimating = false
+	local animSavedSize = win._SavedSize
+	local animSavedPos = win._SavedPos
+	local animTargetW = initW
+	local animTargetH = initH
+
+	local function cancelAnimTweens()
+		for _, tw in ipairs(activeTweens) do
+			pcall(function() tw:Cancel() end)
+		end
+		table.clear(activeTweens)
+	end
+
+	local function playAnimTween(inst, duration, props, style, dir)
+		local tw = TweenService:Create(inst, TweenInfo.new(duration, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out), props)
+		table.insert(activeTweens, tw)
+		tw:Play()
+		return tw
+	end
+
+	local function captureWindowLayout()
+		if isAnimating or not frame.Visible then
+			return
+		end
+		animSavedSize = frame.Size
+		animSavedPos = frame.Position
+		local s = math.max(win:GetScale(), 0.01)
+		local absW = frame.AbsoluteSize.X / s
+		local absH = frame.AbsoluteSize.Y / s
+		animTargetW = absW > 40 and math.floor(absW + 0.5) or math.max(minSize.X, frame.Size.X.Offset)
+		animTargetH = absH > 40 and math.floor(absH + 0.5) or math.max(minSize.Y, frame.Size.Y.Offset)
+	end
+
+	local function getPillCenterInRoot()
+		if not pillBtn.Visible then
+			local vs = win:GetVirtualSize()
+			return UDim2.fromOffset(vs.X * 0.5, 22), UDim2.fromOffset(92, 26)
+		end
+		local s = math.max(win:GetScale(), 0.01)
+		local rx, ry = rootFrame.AbsolutePosition.X, rootFrame.AbsolutePosition.Y
+		local px, py = pillBtn.AbsolutePosition.X, pillBtn.AbsolutePosition.Y
+		local pw, ph = pillBtn.AbsoluteSize.X / s, pillBtn.AbsoluteSize.Y / s
+		return UDim2.fromOffset(((px - rx) / s) + pw * 0.5, ((py - ry) / s) + ph * 0.5), UDim2.fromOffset(pw, ph)
+	end
+
+	local function runWindowVisibilityAnim(open, onDone)
+		animToken += 1
+		local myToken = animToken
+		cancelAnimTweens()
+		isAnimating = true
+
+		local oldWire = rootFrame:FindFirstChild("_SmileWireframe")
+		if oldWire then oldWire:Destroy() end
+
+		local style = win._AnimStyle or "Shade"
+		local tW, tH = animTargetW, animTargetH
+		local restoreSize = animSavedSize
+		local restorePos = animSavedPos
+
+		if style == "Wireframe" then
+			local wire = Util.Create("Frame", {
+				Name = "_SmileWireframe",
+				BackgroundTransparency = 1,
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				ZIndex = 999,
+				Parent = rootFrame,
+			})
+			Util.Create("UIStroke", {
+				Color = win:GetTheme().Glow,
+				Thickness = 1.5,
+				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+				Parent = wire,
+			})
+
+			local pillCenter, pillSize = getPillCenterInRoot()
+			local destX = restorePos.X.Scale * win:GetVirtualSize().X + restorePos.X.Offset + tW * 0.5
+			local destY = restorePos.Y.Scale * win:GetVirtualSize().Y + restorePos.Y.Offset + tH * 0.5
+			local winCenter = UDim2.fromOffset(destX, destY)
+			local fullOffsetSize = UDim2.fromOffset(tW, tH)
+
+			if open then
+				frame.Visible = false
+				wire.Position = pillCenter
+				wire.Size = pillSize
+				local tw = playAnimTween(wire, 0.14, { Position = winCenter, Size = fullOffsetSize }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+				Util.OnTweenDone(tw, function()
+					if wire.Parent then wire:Destroy() end
+					if animToken ~= myToken then return end
+					innerStatic.Size = UDim2.fromScale(1, 1)
+					innerClip.Visible = true
+					frame.Size = restoreSize
+					frame.Position = restorePos
+					frame.Visible = true
+					isAnimating = false
+					if onDone then onDone() end
+				end)
+			else
+				frame.Visible = false
+				wire.Position = winCenter
+				wire.Size = fullOffsetSize
+				local tw = playAnimTween(wire, 0.13, { Position = pillCenter, Size = pillSize }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+				Util.OnTweenDone(tw, function()
+					if wire.Parent then wire:Destroy() end
+					if animToken ~= myToken then return end
+					isAnimating = false
+					if onDone then onDone() end
+				end)
+			end
+
+		elseif style == "CRT" then
+			innerStatic.Size = UDim2.fromOffset(tW, math.max(1, tH - 30))
+			if open then
+				innerClip.Visible = false
+				titleBar.Visible = false
+				frame.Position = restorePos
+				frame.Size = UDim2.fromOffset(18, 2)
+				frame.Visible = true
+
+				local tw1 = playAnimTween(frame, 0.07, { Size = UDim2.fromOffset(tW, 2) }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+				Util.OnTweenDone(tw1, function()
+					if animToken ~= myToken then return end
+					titleBar.Visible = true
+					innerClip.Visible = true
+					local tw2 = playAnimTween(frame, 0.13, { Size = UDim2.fromOffset(tW, tH) }, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out)
+					Util.OnTweenDone(tw2, function()
+						if animToken ~= myToken then return end
+						frame.Size = restoreSize
+						innerStatic.Size = UDim2.fromScale(1, 1)
+						isAnimating = false
+						if onDone then onDone() end
+					end)
+				end)
+			else
+				local tw1 = playAnimTween(frame, 0.09, { Size = UDim2.fromOffset(tW, 2) }, Enum.EasingStyle.Exponential, Enum.EasingDirection.In)
+				Util.OnTweenDone(tw1, function()
+					if animToken ~= myToken then return end
+					titleBar.Visible = false
+					innerClip.Visible = false
+					local tw2 = playAnimTween(frame, 0.06, { Size = UDim2.fromOffset(10, 2) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					Util.OnTweenDone(tw2, function()
+						if animToken ~= myToken then return end
+						frame.Visible = false
+						titleBar.Visible = true
+						innerClip.Visible = true
+						frame.Size = restoreSize
+						innerStatic.Size = UDim2.fromScale(1, 1)
+						isAnimating = false
+						if onDone then onDone() end
+					end)
+				end)
+			end
+
+		else -- "Shade" (Classic VGUI / WindowShade roll-down)
+			local titleBarH = 32
+			innerStatic.Size = UDim2.fromOffset(tW, math.max(1, tH - 30))
+			innerClip.Visible = true
+			titleBar.Visible = true
+
+			if open then
+				frame.Position = restorePos
+				frame.Size = UDim2.fromOffset(math.max(140, math.floor(tW * 0.45)), titleBarH)
+				frame.Visible = true
+
+				local tw1 = playAnimTween(frame, 0.07, { Size = UDim2.fromOffset(tW, titleBarH) }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+				Util.OnTweenDone(tw1, function()
+					if animToken ~= myToken then return end
+					local tw2 = playAnimTween(frame, 0.14, { Size = UDim2.fromOffset(tW, tH) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+					Util.OnTweenDone(tw2, function()
+						if animToken ~= myToken then return end
+						frame.Size = restoreSize
+						innerStatic.Size = UDim2.fromScale(1, 1)
+						isAnimating = false
+						if onDone then onDone() end
+					end)
+				end)
+			else
+				local tw1 = playAnimTween(frame, 0.10, { Size = UDim2.fromOffset(tW, titleBarH) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+				Util.OnTweenDone(tw1, function()
+					if animToken ~= myToken then return end
+					local tw2 = playAnimTween(frame, 0.06, { Size = UDim2.fromOffset(math.max(120, math.floor(tW * 0.4)), titleBarH) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					Util.OnTweenDone(tw2, function()
+						if animToken ~= myToken then return end
+						frame.Visible = false
+						frame.Size = restoreSize
+						innerStatic.Size = UDim2.fromScale(1, 1)
+						isAnimating = false
+						if onDone then onDone() end
+					end)
+				end)
+			end
+		end
+	end
+
+	--------------------------------------------------------------------------------
+	-- THEME, ANIMATION & SCALE ACTIONS
 	--------------------------------------------------------------------------------
 	function win:ApplyTheme(themeName)
 		if not ThemePresets[themeName] then
@@ -1270,6 +1580,7 @@ function SmileOS:CreateWindow(config)
 				math.clamp(fx, -fw + 60, math.max(0, vSize.X - 60)),
 				math.clamp(fy, safeTop - 4, math.max(safeTop, vSize.Y - 40))
 			)
+			captureWindowLayout()
 		end
 	end
 
@@ -1277,6 +1588,21 @@ function SmileOS:CreateWindow(config)
 	if workspace.CurrentCamera then
 		win:_Track(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
 	end
+
+	animBtn.MouseButton1Click:Connect(function()
+		win:PlaySFX("Click")
+		local items = {}
+		for _, name in ipairs(AnimOrder) do
+			table.insert(items, {
+				Text = (name == win._AnimStyle and "• " or "  ") .. name,
+				Callback = function()
+					win._AnimStyle = name
+				end,
+			})
+		end
+		local abs = animBtn.AbsolutePosition
+		win:_ShowPopup(Vector2.new(abs.X, abs.Y - (#items * 24 + 14)), items)
+	end)
 
 	themeBtn.MouseButton1Click:Connect(function()
 		win:PlaySFX("Click")
@@ -1319,56 +1645,20 @@ function SmileOS:CreateWindow(config)
 	--------------------------------------------------------------------------------
 	-- WINDOW CONTROLS, DRAG & RESIZE
 	--------------------------------------------------------------------------------
-	local pillBtn = Util.Create("TextButton", {
-		Name = "SmileOS_Pill",
-		Text = "",
-		AutoButtonColor = false,
-		Active = true,
-		BorderSizePixel = 0,
-		BackgroundColor3 = Chrome.Face,
-		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.new(0.5, 0, 0, 10),
-		Size = UDim2.fromOffset(92, 26),
-		Visible = UserInputService.TouchEnabled or config.ShowMobilePill == true,
-		ZIndex = 450,
-		Parent = rootFrame,
-	})
-	local pillBev = Util.MakeBevel(pillBtn, false, 451)
-	local pillInner = Util.Create("Frame", {
-		BackgroundTransparency = 1,
-		Size = UDim2.fromScale(1, 1),
-		ZIndex = 452,
-		Parent = pillBtn,
-	})
-	if win.MascotEnabled then
-		win:_CreateMascotBadge(pillInner, 14, 453).Position = UDim2.fromOffset(6, 6)
-	end
-	Util.Create("TextLabel", {
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(23, 0),
-		Size = UDim2.new(1, -26, 1, 0),
-		Font = Enum.Font.SourceSansBold,
-		TextSize = 13,
-		TextColor3 = Chrome.Text,
-		Text = "SmileOS",
-		ZIndex = 453,
-		Parent = pillInner,
-	})
-	Util.AttachPress(pillBtn, pillBev, pillInner, win, false)
-
-	local function syncPillVisibility()
-		local alwaysPill = UserInputService.TouchEnabled or config.ShowMobilePill == true
-		pillBtn.Visible = alwaysPill or not win.Visible
-	end
-
 	function win:SetVisible(state)
-		self.Visible = state
-		self._Minimized = not state
-		frame.Visible = state
-		if not state then
+		self._IntroSkipped = true
+		local target = state == true
+		if self.Visible == target and not isAnimating then
+			return
+		end
+		if not target then
+			captureWindowLayout()
 			closePopup()
 		end
+		self.Visible = target
+		self._Minimized = not target
 		syncPillVisibility()
+		runWindowVisibilityAnim(target)
 	end
 
 	function win:Toggle()
@@ -1384,6 +1674,9 @@ function SmileOS:CreateWindow(config)
 	end
 
 	function win:Maximize()
+		if isAnimating then
+			return
+		end
 		if self._Maximized then
 			self._Maximized = false
 			frame.Position = self._SavedPos
@@ -1396,6 +1689,7 @@ function SmileOS:CreateWindow(config)
 			frame.Position = UDim2.fromOffset(0, top)
 			frame.Size = UDim2.new(1, 0, 1, -top)
 		end
+		captureWindowLayout()
 	end
 
 	function win:SetTitle(newTitle)
@@ -1447,7 +1741,7 @@ function SmileOS:CreateWindow(config)
 
 	-- Title bar drag
 	titleBar.InputBegan:Connect(function(inp)
-		if (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) and not win._Maximized then
+		if (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) and not win._Maximized and not isAnimating then
 			local dragInput = inp
 			local startMouse = Vector2.new(inp.Position.X, inp.Position.Y)
 			local startPos = Vector2.new(frame.Position.X.Offset, frame.Position.Y.Offset)
@@ -1467,6 +1761,7 @@ function SmileOS:CreateWindow(config)
 				if e == dragInput then
 					c1:Disconnect()
 					c2:Disconnect()
+					captureWindowLayout()
 				end
 			end)
 		end
@@ -1474,7 +1769,7 @@ function SmileOS:CreateWindow(config)
 
 	-- Bottom-right resize grip
 	resizeGrip.InputBegan:Connect(function(inp)
-		if (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) and not win._Maximized then
+		if (inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch) and not win._Maximized and not isAnimating then
 			local dragInput = inp
 			local startMouse = Vector2.new(inp.Position.X, inp.Position.Y)
 			local startSz = Vector2.new(frame.Size.X.Offset, frame.Size.Y.Offset)
@@ -1494,6 +1789,7 @@ function SmileOS:CreateWindow(config)
 				if e == dragInput then
 					c1:Disconnect()
 					c2:Disconnect()
+					captureWindowLayout()
 				end
 			end)
 		end
@@ -1528,6 +1824,7 @@ function SmileOS:CreateWindow(config)
 		if self._Destroyed then
 			return
 		end
+		local dur = duration or 3.2
 		self:PlaySFX("Notify")
 		self:_SetMascotMood("happy", 1.5)
 
@@ -1541,12 +1838,21 @@ function SmileOS:CreateWindow(config)
 			Parent = toastLayer,
 		})
 		Util.MakeBevel(card, false, 306)
+
+		local inner = Util.Create("Frame", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(28, 0),
+			Size = UDim2.fromOffset(282, 74),
+			ZIndex = 306,
+			Parent = card,
+		})
+
 		local head = Util.Create("Frame", {
 			BorderSizePixel = 0,
 			Position = UDim2.fromOffset(2, 2),
 			Size = UDim2.new(1, -4, 0, 20),
 			ZIndex = 306,
-			Parent = card,
+			Parent = inner,
 		})
 		self:_BindAccent(head, "BackgroundColor3", "HeaderA")
 		local grad = Util.Create("UIGradient", {
@@ -1570,7 +1876,7 @@ function SmileOS:CreateWindow(config)
 		Util.Create("TextLabel", {
 			BackgroundTransparency = 1,
 			Position = UDim2.fromOffset(10, 26),
-			Size = UDim2.new(1, -20, 0, 42),
+			Size = UDim2.new(1, -20, 0, 40),
 			Font = Enum.Font.SourceSans,
 			TextSize = 14,
 			TextWrapped = true,
@@ -1580,19 +1886,32 @@ function SmileOS:CreateWindow(config)
 			RichText = true,
 			Text = tostring(msg or ""),
 			ZIndex = 306,
-			Parent = card,
+			Parent = inner,
 		})
 
-		Util.Tween(card, 0.16, { Size = UDim2.fromOffset(282, 74) })
-		task.delay(duration or 3.2, function()
+		local timerBar = Util.Create("Frame", {
+			BorderSizePixel = 0,
+			BackgroundColor3 = self:GetTheme().Glow,
+			Position = UDim2.new(0, 2, 1, -4),
+			Size = UDim2.new(1, -4, 0, 2),
+			ZIndex = 308,
+			Parent = inner,
+		})
+		self:_BindAccent(timerBar, "BackgroundColor3", "Glow")
+
+		Util.Tween(card, 0.14, { Size = UDim2.fromOffset(282, 74) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		Util.Tween(inner, 0.14, { Position = UDim2.fromOffset(0, 0) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		Util.Tween(timerBar, dur, { Size = UDim2.new(0, 0, 0, 2) }, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+
+		task.delay(dur, function()
 			if card and card.Parent then
-				local tw = Util.Tween(card, 0.16, { Size = UDim2.fromOffset(282, 0) })
-				if tw then
-					tw.Completed:Wait()
-				end
-				if card and card.Parent then
-					card:Destroy()
-				end
+				Util.Tween(inner, 0.13, { Position = UDim2.fromOffset(28, 0) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+				local tw = Util.Tween(card, 0.14, { Size = UDim2.fromOffset(282, 0) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+				Util.OnTweenDone(tw, function()
+					if card and card.Parent then
+						card:Destroy()
+					end
+				end)
 			end
 		end)
 	end
@@ -1621,12 +1940,14 @@ function SmileOS:CreateWindow(config)
 			BackgroundColor3 = Chrome.Face,
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
-			Size = UDim2.fromOffset(dSize.X, dSize.Y),
+			Size = UDim2.fromOffset(dSize.X, 26),
+			ClipsDescendants = true,
 			Active = true,
 			ZIndex = 52,
 			Parent = blocker,
 		})
 		Util.MakeBevel(modal, false, 53)
+		Util.Tween(modal, 0.12, { Size = UDim2.fromOffset(dSize.X, dSize.Y) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
 
 		local mHead = Util.Create("Frame", {
 			BorderSizePixel = 0,
@@ -1747,6 +2068,27 @@ function SmileOS:CreateWindow(config)
 	--------------------------------------------------------------------------------
 	-- TABS & WIDGETS
 	--------------------------------------------------------------------------------
+	local function syncTabMarker(animate)
+		local active = win._ActiveTab
+		if not active then
+			tabMarker.Visible = false
+			return
+		end
+		local idx = table.find(win._Tabs, active) or 1
+		local rawY = 55 + ((idx - 1) * 32) - tabScroll.CanvasPosition.Y
+		local maxY = 53 + tabScroll.AbsoluteSize.Y - 26
+		tabMarker.Visible = (rawY >= 50 and rawY <= maxY)
+		if animate then
+			Util.Tween(tabMarker, 0.11, { Position = UDim2.fromOffset(5, rawY) }, Enum.EasingStyle.Quart, Enum.EasingDirection.Out)
+		else
+			tabMarker.Position = UDim2.fromOffset(5, rawY)
+		end
+	end
+
+	tabScroll:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+		syncTabMarker(false)
+	end)
+
 	function win:SelectTab(tabName)
 		for _, t in ipairs(self._Tabs) do
 			local isMatch = (t.Name == tabName)
@@ -1759,6 +2101,7 @@ function SmileOS:CreateWindow(config)
 				self._ActiveTab = t
 			end
 		end
+		syncTabMarker(true)
 	end
 
 	function win:CreateTab(tabCfg)
@@ -1905,6 +2248,9 @@ function SmileOS:CreateWindow(config)
 				ZIndex = 17,
 				Parent = box,
 			})
+			if isConsole then
+				self.Window:_BindAccent(lbl, "TextColor3", "Glow")
+			end
 			local handle = {}
 			function handle:Set(newText)
 				lbl.Text = tostring(newText or "")
@@ -2013,7 +2359,7 @@ function SmileOS:CreateWindow(config)
 
 			local handle = { _Type = "Toggle" }
 			local function render()
-				check.BackgroundTransparency = state and 0 or 1
+				Util.Tween(check, 0.09, { BackgroundTransparency = state and 0 or 1 })
 				check.Text = state and "✓" or ""
 			end
 			function handle:Set(newVal, silent)
@@ -2107,20 +2453,25 @@ function SmileOS:CreateWindow(config)
 			end
 
 			local handle = { _Type = "Slider" }
-			local function render()
+			local function render(instant)
 				local alpha = (maxV > minV) and ((val - minV) / (maxV - minV)) or 0
-				fill.Size = UDim2.new(math.clamp(alpha, 0, 1), -4, 1, -4)
+				local targetSize = UDim2.new(math.clamp(alpha, 0, 1), -4, 1, -4)
+				if instant then
+					fill.Size = targetSize
+				else
+					Util.Tween(fill, 0.08, { Size = targetSize }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+				end
 				valLbl.Text = string.format("%." .. dec .. "f%s", val, suffix)
 			end
-			render()
+			render(true)
 
-			function handle:Set(newVal, silent)
+			function handle:Set(newVal, silent, instant)
 				local n = tonumber(newVal)
 				if not n then
 					return
 				end
 				val = roundVal(math.clamp(n, minV, maxV))
-				render()
+				render(instant == true)
 				if not silent and sCfg.Callback then
 					task.spawn(sCfg.Callback, val)
 				end
@@ -2133,7 +2484,7 @@ function SmileOS:CreateWindow(config)
 				local absX = track.AbsolutePosition.X
 				local absW = math.max(1, track.AbsoluteSize.X)
 				local pct = math.clamp((screenX - absX) / absW, 0, 1)
-				handle:Set(minV + (maxV - minV) * pct, false)
+				handle:Set(minV + (maxV - minV) * pct, false, true)
 			end
 
 			track.InputBegan:Connect(function(inp)
@@ -2457,6 +2808,194 @@ function SmileOS:CreateWindow(config)
 	end
 
 	--------------------------------------------------------------------------------
+	-- FIRST-EXECUTION STARTUP INTRO (CLASSIC VGUI BOOTSTRAP)
+	--------------------------------------------------------------------------------
+	local function playStartupIntro()
+		if config.Intro == false then
+			win:SetVisible(true)
+			return
+		end
+
+		local t = win:GetTheme()
+		local introW, introH = 316, 118
+		local card = Util.Create("TextButton", {
+			Name = "SmileOS_Intro",
+			Text = "",
+			AutoButtonColor = false,
+			BorderSizePixel = 0,
+			BackgroundColor3 = Chrome.Face,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Position = UDim2.fromScale(0.5, 0.48),
+			Size = UDim2.fromOffset(14, 2),
+			ClipsDescendants = true,
+			ZIndex = 600,
+			Parent = rootFrame,
+		})
+		Util.MakeBevel(card, false, 601)
+
+		local inner = Util.Create("Frame", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(introW, introH),
+			ZIndex = 601,
+			Parent = card,
+		})
+
+		local iHead = Util.Create("Frame", {
+			BorderSizePixel = 0,
+			BackgroundColor3 = t.HeaderA,
+			Position = UDim2.fromOffset(3, 3),
+			Size = UDim2.new(1, -6, 0, 22),
+			ZIndex = 602,
+			Parent = inner,
+		})
+		Util.Create("UIGradient", { Color = ColorSequence.new(t.HeaderA, t.HeaderB), Parent = iHead })
+		Util.DrawPixelIcon(iHead, "core", 14, 603).Position = UDim2.fromOffset(5, 4)
+		Util.Create("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(23, 0),
+			Size = UDim2.new(1, -28, 1, 0),
+			Font = Enum.Font.Code,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = t.HeaderText,
+			Text = string.format("SmileOS v%s // INIT", SmileOS.Version),
+			ZIndex = 603,
+			Parent = iHead,
+		})
+
+		local well = Util.Create("Frame", {
+			BorderSizePixel = 0,
+			BackgroundColor3 = Chrome.Well,
+			Position = UDim2.fromOffset(8, 30),
+			Size = UDim2.new(1, -16, 0, 56),
+			ZIndex = 602,
+			Parent = inner,
+		})
+		Util.MakeBevel(well, true, 603)
+
+		local introIcon = Util.DrawPixelIcon(well, win.MascotEnabled and "smile_cool" or win.Icon, 32, 604)
+		introIcon.Position = UDim2.fromOffset(10, 12)
+
+		Util.Create("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(52, 8),
+			Size = UDim2.new(1, -60, 0, 20),
+			Font = Enum.Font.SourceSansBold,
+			TextSize = 16,
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = Chrome.Text,
+			Text = config.IntroTitle or win.Title,
+			ZIndex = 604,
+			Parent = well,
+		})
+
+		local bootLine = Util.Create("TextLabel", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(52, 29),
+			Size = UDim2.new(1, -60, 0, 16),
+			Font = Enum.Font.Code,
+			TextSize = 11,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			TextColor3 = t.Glow,
+			Text = "> MOUNTING CHROME...",
+			ZIndex = 604,
+			Parent = well,
+		})
+
+		-- 16-segment classic progress bar
+		local barWell = Util.Create("Frame", {
+			BorderSizePixel = 0,
+			BackgroundColor3 = Chrome.Well,
+			Position = UDim2.fromOffset(8, 92),
+			Size = UDim2.new(1, -16, 0, 18),
+			ZIndex = 602,
+			Parent = inner,
+		})
+		Util.MakeBevel(barWell, true, 603)
+
+		local segHost = Util.Create("Frame", {
+			BackgroundTransparency = 1,
+			Position = UDim2.fromOffset(4, 4),
+			Size = UDim2.new(1, -8, 1, -8),
+			ZIndex = 604,
+			Parent = barWell,
+		})
+		local segs = {}
+		local segCount = 16
+		for i = 1, segCount do
+			local seg = Util.Create("Frame", {
+				BorderSizePixel = 0,
+				BackgroundColor3 = t.Accent,
+				BackgroundTransparency = 0.85,
+				Position = UDim2.new((i - 1) / segCount, 1, 0, 0),
+				Size = UDim2.new(1 / segCount, -2, 1, 0),
+				ZIndex = 605,
+				Parent = segHost,
+			})
+			segs[i] = seg
+		end
+
+		card.MouseButton1Click:Connect(function()
+			win._IntroSkipped = true
+		end)
+
+		task.spawn(function()
+			win:PlaySFX("Notify")
+			local twX = Util.Tween(card, 0.08, { Size = UDim2.fromOffset(introW, 2) }, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+			if twX then twX.Completed:Wait() end
+			if win._Destroyed or win._IntroSkipped then
+				if card.Parent then card:Destroy() end
+				if not win._Destroyed and not win.Visible then win:SetVisible(true) end
+				return
+			end
+
+			local twY = Util.Tween(card, 0.13, { Size = UDim2.fromOffset(introW, introH) }, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out)
+			if twY then twY.Completed:Wait() end
+
+			local stages = {
+				[1] = "> MOUNTING CHROME...",
+				[5] = "> BINDING VGUI LAYERS...",
+				[10] = "> SYNCING TELEMETRY...",
+				[14] = "> HANDSHAKE OK",
+			}
+			for i = 1, segCount do
+				if win._Destroyed or win._IntroSkipped then break end
+				if stages[i] then
+					bootLine.Text = stages[i]
+				end
+				segs[i].BackgroundTransparency = 0
+				if i == segCount and win.MascotEnabled then
+					introIcon:Destroy()
+					introIcon = Util.DrawPixelIcon(well, "smile_happy", 32, 604)
+					introIcon.Position = UDim2.fromOffset(10, 12)
+				end
+				task.wait(0.038)
+			end
+
+			if not win._Destroyed and not win._IntroSkipped then
+				task.wait(0.14)
+			end
+
+			if card.Parent then
+				local twC1 = Util.Tween(card, 0.07, { Size = UDim2.fromOffset(introW, 2) }, Enum.EasingStyle.Exponential, Enum.EasingDirection.In)
+				if twC1 then twC1.Completed:Wait() end
+				if card.Parent then
+					local twC2 = Util.Tween(card, 0.05, { Size = UDim2.fromOffset(8, 2) }, Enum.EasingStyle.Quad, Enum.EasingDirection.In)
+					if twC2 then twC2.Completed:Wait() end
+				end
+				if card.Parent then card:Destroy() end
+			end
+
+			if not win._Destroyed and not win.Visible then
+				win:SetVisible(true)
+			end
+		end)
+	end
+
+	task.defer(playStartupIntro)
+
+	--------------------------------------------------------------------------------
 	-- TELEMETRY LOOP & CLEANUP
 	--------------------------------------------------------------------------------
 	local frameCount = 0
@@ -2481,6 +3020,7 @@ function SmileOS:CreateWindow(config)
 			return
 		end
 		self._Destroyed = true
+		cancelAnimTweens()
 		for _, c in ipairs(self._Connections) do
 			pcall(function()
 				c:Disconnect()
@@ -2508,8 +3048,6 @@ end
 function SmileOS:Boot(bootConfig)
 	bootConfig = type(bootConfig) == "table" and bootConfig or {}
 
-	local RunService = game:GetService("RunService")
-	local UserInputService = game:GetService("UserInputService")
 	local isTouch = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
 	local shell = {
@@ -2524,7 +3062,6 @@ function SmileOS:Boot(bootConfig)
 		_BootStatus = nil,
 	}
 
-	-- Live FPS counter for old scripts reading osShell._FPS
 	local frames, elapsed = 0, 0
 	local fpsConn = RunService.RenderStepped:Connect(function(dt)
 		if shell._Destroyed then return end
@@ -2580,6 +3117,9 @@ function SmileOS:Boot(bootConfig)
 		if merged.SFX == nil then
 			merged.SFX = bootConfig.SFX
 		end
+		if merged.Intro == nil and bootConfig.BootSplash ~= nil then
+			merged.Intro = bootConfig.BootSplash
+		end
 		if merged.ShowMobilePill == nil then
 			merged.ShowMobilePill = isPrimary and isTouch or false
 		end
@@ -2597,7 +3137,6 @@ function SmileOS:Boot(bootConfig)
 
 		local win = SmileOS:CreateWindow(merged)
 
-		-- Alias missing v2.0 window methods
 		if type(win.Focus) ~= "function" then
 			function win:Focus()
 				if type(self.SetVisible) == "function" then self:SetVisible(true) end
@@ -2605,7 +3144,6 @@ function SmileOS:Boot(bootConfig)
 			end
 		end
 
-		-- Fallback for old dropdowns passing numeric Default = 1
 		local origCreateTab = win.CreateTab
 		function win:CreateTab(...)
 			local tab = origCreateTab(self, ...)
