@@ -13,7 +13,7 @@ A dark, old-school Roblox UI library modeled after early 2000s VGUI and Motif wi
 ## Quick Start
 
 ```lua
-local SmileOS = loadstring(game:HttpGet("YOUR_RAW_URL_HERE"))()
+local SmileOS = loadstring(game:HttpGet("https://raw.githubusercontent.com/thatonexploiter/SmileOS-UI/refs/heads/main/SmileOS_UI.lua"))()
 
 local Window = SmileOS:CreateWindow({
 	Title = "SmileKinesis",
